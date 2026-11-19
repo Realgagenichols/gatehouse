@@ -1,4 +1,4 @@
-# gatehouse read guard (dlpguard) policy configuration
+# gatehouse read guard policy configuration
 #
 # Copy this file to ~/.config/gatehouse/dlp-policy.toml and edit to customize.
 # All sections are optional — defaults apply when omitted.
@@ -35,35 +35,44 @@
 # RESTRICTED = "Highly Restricted"
 
 # ----------------------------------------------------------------------
-# Per-tier handling messages
+# Your own handling notes (optional)
 # ----------------------------------------------------------------------
-# These appear in the CLI report under "Handling Requirements".
-# Override by tier name. Each tier accepts a list of `warnings` strings.
+# `gatehouse classify` says what gatehouse does with a file. If your
+# organisation has handling rules of its own, add them here and classify
+# prints them under "From your policy" for files of that tier. None by default.
 
 # [tiers.handling.RESTRICTED]
 # warnings = [
-#     "Do not input into AI tools unless processed through approved pipelines",
 #     "Encrypt at rest and in transit",
-#     "Access restricted to authorized personnel",
+#     "Ask the data owner before sharing",
 # ]
 
 # [tiers.handling.CONFIDENTIAL]
-# warnings = [
-#     "May only be input into approved AI tools within an approved tenant",
-#     "Access restricted by role or business need",
-# ]
+# warnings = ["Keep within the team"]
 
-# [tiers.handling.INTERNAL]
-# warnings = [
-#     "Intended to stay private to your organization",
-#     "May be input into approved AI tools and approved third-party platforms",
-# ]
+# ----------------------------------------------------------------------
+# Read guard allow list
+# ----------------------------------------------------------------------
+# Files the read guard never asks about — test fixtures with fake SSNs, docs
+# with sample credentials. Allowed files are not scanned at all.
+#
+# Each entry is a glob, compared with the file's real path (symlinks followed,
+# case-sensitive):
+#   *      any characters within one file or folder name      ?  one character
+#   **     any number of folders                               [a-z]  one of a set
+#   ~      your home directory                 a trailing /   everything in the folder
+#
+#   starts with / or ~   -> must match the whole path:  "~/code/shop/tests/**"
+#   anything else        -> must match the end of the path, on whole names:
+#                           "*.md"       any file whose name ends in .md
+#                           "tests/**"   anything under a folder named tests, anywhere
+#
+# A symlink inside an allowed folder that points somewhere else is judged by
+# where it points, so it is NOT allowed. Broad patterns are broad: "*.csv"
+# allows every CSV on the machine, including real customer exports.
 
-# [tiers.handling.PUBLIC]
-# warnings = [
-#     "May be disclosed to any entity",
-#     "Vet content before publishing",
-# ]
+[read_guard]
+# allow = ["~/code/shop/tests/**", "fixtures/", "*.md"]
 
 # ----------------------------------------------------------------------
 # Rule pack enablement
@@ -100,6 +109,7 @@ enabled = ["pii", "credentials", "payment_cards", "files", "structure"]
 # ----------------------------------------------------------------------
 
 [engine]
-# Default tier when no rules match. Conservative default is CONFIDENTIAL.
+# Tier for a file no rule matches. The read guard only asks about RESTRICTED,
+# so setting this to RESTRICTED makes it ask about every unrecognised file.
 # Valid values: PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED
 default_tier = "CONFIDENTIAL"
