@@ -135,3 +135,33 @@ def test_remote_target_label_hides_query_and_token():
     target = RemoteTarget(url="https://api.example.com/mcp?token=abc", auth_token="t")
     assert "token=abc" not in target.label
     assert target.label == "remote:https://api.example.com"
+
+
+@pytest.mark.regression
+def test_timeout_kills_the_whole_server_process_group(tmp_path):
+    """Cold review (M3): the outer timeout cancelled the SDK's own shutdown, so a server that
+    ignored SIGTERM was orphaned — an untrusted process left running after the scan, holding
+    the caller's pipes open."""
+    import os
+    import time
+
+    from gatehouse.frisk.connector.enumerate import ConnectorError, enumerate_target
+    from gatehouse.frisk.connector.target import StdioTarget
+
+    pids = tmp_path / "pids"
+    script = f"trap '' TERM; echo $$ > {pids}; sleep 60 & echo $! >> {pids}; wait"
+    target = StdioTarget(command="/bin/sh", args=["-c", script], env={}, cwd=str(tmp_path))
+    start = time.monotonic()
+    with pytest.raises(ConnectorError):
+        enumerate_target(target, timeout=2)
+    assert time.monotonic() - start < 20
+    alive = []
+    for pid in map(int, pids.read_text().split()):
+        try:
+            os.kill(pid, 0)
+            alive.append(pid)
+        except ProcessLookupError:
+            pass
+    for pid in alive:
+        os.kill(pid, 9)
+    assert alive == [], "server processes survived the scan"

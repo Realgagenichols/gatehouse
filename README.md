@@ -8,9 +8,10 @@ gatehouse setup                      # shows a plan, asks, then protects every a
 gatehouse status                     # am I protected?
 ```
 
-`setup` finds Claude Code, Claude Desktop and Cursor, vets every MCP server they can start,
-shows you exactly which files it will change, backs them up, and wires everything in
-**observe mode** — nothing is blocked until you say so. `gatehouse uninstall` puts it all back.
+`setup` finds Claude Code, Claude Desktop and Cursor and shows you exactly which files it will
+change and which MCP servers it will start to vet them. Only after you agree does it vet the
+servers, back up your configs and wire everything in **observe mode** — nothing is blocked until
+you say so. `--dry-run` shows the plan and starts nothing. `gatehouse uninstall` puts it all back.
 
 ## What you get
 
@@ -30,13 +31,19 @@ Everything is deterministic and local: no AI judges another AI, nothing is sent 
 gatehouse status                 # wiring, mode, last vet results, audit health — one screen
 gatehouse report                 # what the firewall saw, and what it would have stopped
 gatehouse mode enforce           # start blocking (and `gatehouse mode observe` to go back)
-gatehouse scan --all             # re-vet every server, e.g. after installing a new one
+gatehouse scan --all             # vet every server, e.g. after installing a new one
 gatehouse verify --all           # has any server changed since it was vetted?
+gatehouse scan --all --accept-changes   # after reviewing a change: make it the new baseline
 gatehouse uninstall              # remove everything setup added, restore your configs
 ```
 
 A sensible rollout: run a few days in observe mode, read `gatehouse report`, then
 `gatehouse mode enforce`.
+
+A server that changed since it was vetted is reported as **CHANGED** by both `scan --all` and
+`verify --all`, and its old baseline is kept until you accept the change — re-scanning never
+quietly forgets a rug-pull. Servers from a repository's `.mcp.json` are vetted only once you
+have approved them in Claude Code, so running gatehouse inside a cloned repo starts nothing new.
 
 ### When gatehouse asks or blocks
 

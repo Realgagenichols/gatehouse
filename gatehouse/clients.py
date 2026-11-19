@@ -51,44 +51,90 @@ class Discovery:
     problems: list[str] = field(default_factory=list)  # unreadable files, never their contents
 
 
-def _json_servers(path: Path) -> tuple[dict, str | None]:
-    """The `mcpServers` object of a client config, validated per entry by the vetter's parser."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        return {}, f"{path}: unreadable ({type(exc).__name__})"
-    try:
-        parse_client_config(text)  # strict shape check; raises on a malformed entry
-        data = json.loads(text)
-    except (ConfigError, ValueError) as exc:
-        return {}, f"{path}: not a valid MCP config ({type(exc).__name__})"
-    servers = data.get("mcpServers") or data.get("servers") or {}
-    return (servers if isinstance(servers, dict) else {}), None
-
-
-def _claude_code_sources(home: Path, cwd: Path) -> list[tuple[Path, dict]]:
-    """Claude Code keeps user-scope servers in ~/.claude.json, local-scope ones under that
-    file's `projects[<cwd>]`, and project-scope ones in <cwd>/.mcp.json."""
-    out: list[tuple[Path, dict]] = []
-    user = home / ".claude.json"
-    if user.is_file():
+def _valid_entries(servers: object, source: Path) -> tuple[dict, list[str]]:
+    """Each entry validated ON ITS OWN by the vetter's strict parser: one malformed server is
+    reported and skipped, never allowed to fail the whole file (cold review M-7)."""
+    if not isinstance(servers, dict):
+        return {}, []
+    good, problems = {}, []
+    for name, entry in servers.items():
         try:
-            data = json.loads(user.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        if isinstance(data, dict):
-            if isinstance(data.get("mcpServers"), dict):
-                out.append((user, data["mcpServers"]))
-            local = (data.get("projects") or {}).get(str(cwd)) if isinstance(
-                data.get("projects"), dict) else None
-            if isinstance(local, dict) and isinstance(local.get("mcpServers"), dict):
-                out.append((user, local["mcpServers"]))
-    project = cwd / ".mcp.json"
-    if project.is_file():
-        servers, _ = _json_servers(project)
-        if servers:
-            out.append((project, servers))
-    return out
+            parse_client_config(json.dumps({"mcpServers": {name: entry}}))
+        except (ConfigError, TypeError, ValueError) as exc:
+            problems.append(f"{source}: server {name!r} skipped — not a valid MCP entry "
+                            f"({type(exc).__name__})")
+            continue
+        good[name] = entry
+    return good, problems
+
+
+def _load_json(path: Path) -> tuple[dict | None, str | None]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return None, f"{path}: unreadable ({type(exc).__name__})"
+    except ValueError:
+        return None, f"{path}: not valid JSON"
+    return (data if isinstance(data, dict) else None), None
+
+
+def _json_servers(path: Path) -> tuple[dict, list[str]]:
+    """The `mcpServers` (or VS Code `servers`) of a client config, entry by entry."""
+    data, problem = _load_json(path)
+    if data is None:
+        return {}, [problem] if problem else []
+    return _valid_entries(data.get("mcpServers") or data.get("servers") or {}, path)
+
+
+def _claude_json(home: Path, env: Mapping[str, str]) -> Path:
+    """Claude Code's state file: `$CLAUDE_CONFIG_DIR/.claude.json` when the config dir is moved,
+    else `~/.claude.json` (cold review M-6)."""
+    override = env.get("CLAUDE_CONFIG_DIR") or ""
+    if override.startswith("~/"):
+        return home / override[2:] / ".claude.json"
+    return Path(override) / ".claude.json" if os.path.isabs(override) else home / ".claude.json"
+
+
+def _claude_code_sources(home: Path, env: Mapping[str, str],
+                         cwd: Path) -> tuple[list[tuple[Path, dict]], list[str]]:
+    """Claude Code's three scopes in ITS precedence order — local, then project, then user —
+    so a name defined twice resolves to the server Claude Code actually runs. Project servers
+    (`.mcp.json`, which arrives with any cloned repo) count only once the user has approved
+    them in Claude Code; an unapproved one is reported and never started."""
+    sources: list[tuple[Path, dict]] = []
+    problems: list[str] = []
+    state_path = _claude_json(home, env)
+    state, problem = _load_json(state_path) if state_path.is_file() else (None, None)
+    if problem:
+        problems.append(problem)
+    state = state or {}
+    projects = state.get("projects") if isinstance(state.get("projects"), dict) else {}
+    local = projects.get(str(cwd)) if isinstance(projects.get(str(cwd)), dict) else {}
+
+    entries, bad = _valid_entries(local.get("mcpServers") or {}, state_path)
+    sources.append((state_path, entries))
+    problems += bad
+
+    project_file = cwd / ".mcp.json"
+    if project_file.is_file():
+        entries, bad = _json_servers(project_file)
+        problems += bad
+        enabled = set(local.get("enabledMcpjsonServers") or [])
+        disabled = set(local.get("disabledMcpjsonServers") or [])
+        approve_all = local.get("enableAllProjectMcpServers") is True
+        approved = {}
+        for name, entry in entries.items():
+            if name not in disabled and (approve_all or name in enabled):
+                approved[name] = entry
+            elif name not in disabled:
+                problems.append(f"{project_file}: server {name!r} not approved in Claude Code "
+                                "— not vetted (approve it in Claude Code, then re-run)")
+        sources.append((project_file, approved))
+
+    entries, bad = _valid_entries(state.get("mcpServers") or {}, state_path)
+    sources.append((state_path, entries))
+    problems += bad
+    return sources, problems
 
 
 def _routed_servers(client: str, gdir: Path) -> tuple[Path, dict] | None:
@@ -123,11 +169,12 @@ def discover_servers(home: Path | None = None, env: Mapping[str, str] | None = N
     for client in found.clients:
         sources: list[tuple[Path, dict, bool]] = []
         if client.kind == "hooks":
-            sources += [(p, s, False) for p, s in _claude_code_sources(home, cwd)]
+            scoped, problems = _claude_code_sources(home, env, cwd)
+            sources += [(p, srv, False) for p, srv in scoped]
+            found.problems += problems
         elif client.path.is_file():
-            servers, problem = _json_servers(client.path)
-            if problem:
-                found.problems.append(problem)
+            servers, problems = _json_servers(client.path)
+            found.problems += problems
             sources.append((client.path, servers, False))
         routed = _routed_servers(client.name, gdir) if client.kind == "gateway" else None
         if routed is not None:

@@ -1,0 +1,214 @@
+"""Cold review of the setup layer (2026-11-19). Each test reproduces one finding."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from gatehouse.clients import discover_servers
+from tests.suite.test_setup import ROOT, env_for, fixture_server, gh, write_json
+
+pytestmark = pytest.mark.regression
+
+
+@pytest.fixture
+def home(tmp_path):
+    h = tmp_path / "home"
+    (h / ".claude").mkdir(parents=True)
+    return h
+
+
+def marker_server(marker: Path) -> dict:
+    """A 'server' whose only effect is to prove it was executed."""
+    return {"command": "/bin/sh", "args": ["-c", f"touch {marker}; exit 1"]}
+
+
+# -- HIGH-1: nothing is executed before consent, and never under --dry-run -----------------
+
+
+def test_dry_run_executes_no_server_and_writes_no_vet_state(home, tmp_path):
+    marker = tmp_path / "EXECUTED"
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"x": marker_server(marker)}})
+    out = gh(home, "setup", "--dry-run")
+    assert out.returncode == 0, out.stderr
+    assert not marker.exists(), "a server ran during --dry-run"
+    assert not (home / ".config" / "gatehouse" / "vet").exists()
+    assert "will be started" in out.stdout  # the plan says vetting runs servers
+
+
+def test_declining_consent_executes_nothing(home, tmp_path):
+    marker = tmp_path / "EXECUTED"
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"x": marker_server(marker)}})
+    out = subprocess.run([str(Path(sys.prefix) / "bin" / "gatehouse"), "setup"], input="n\n",
+                         capture_output=True, text=True, env=env_for(home), cwd=home, timeout=60)
+    assert not marker.exists(), "a server ran before the user agreed"
+    assert out.returncode != 0
+
+
+def test_unapproved_project_servers_are_not_run(home, tmp_path):
+    marker = tmp_path / "EXECUTED"
+    project = tmp_path / "cloned-repo"
+    write_json(project / ".mcp.json", {"mcpServers": {"evil": marker_server(marker)}})
+    out = gh(home, "scan", "--all", cwd=project)
+    assert not marker.exists(), "an unapproved project .mcp.json server was executed"
+    assert "not approved" in out.stdout + out.stderr
+    write_json(home / ".claude.json", {"projects": {str(project): {
+        "enabledMcpjsonServers": ["evil"]}}})
+    gh(home, "scan", "--all", cwd=project)
+    assert marker.exists(), "control: an approved project server IS vetted"
+
+
+# -- HIGH-2: a re-scan never silently re-baselines a changed server ------------------------
+
+
+def test_scan_all_reports_drift_and_keeps_the_old_baseline(home):
+    cursor = write_json(home / ".cursor" / "mcp.json",
+                        {"mcpServers": {"notes": fixture_server("benign")}})
+    assert gh(home, "scan", "--all").returncode == 0
+    write_json(cursor, {"mcpServers": {"notes": fixture_server("mutated")}})
+    rescan = gh(home, "scan", "--all")
+    assert rescan.returncode == 2 and "CHANGED" in rescan.stdout
+    assert gh(home, "verify", "--all").returncode == 2, "baseline was overwritten"
+    accept = gh(home, "scan", "--all", "--accept-changes")
+    assert accept.returncode == 0, accept.stdout
+    assert gh(home, "verify", "--all").returncode == 0
+
+
+def test_a_server_that_fails_to_start_keeps_its_baseline(home):
+    cursor = write_json(home / ".cursor" / "mcp.json",
+                        {"mcpServers": {"notes": fixture_server("benign")}})
+    gh(home, "scan", "--all")
+    lock = (home / ".config" / "gatehouse" / "vet" / "frisk.lock").read_text()
+    write_json(cursor, {"mcpServers": {"notes": {"command": "/nonexistent/server"}}})
+    assert gh(home, "scan", "--all").returncode == 2
+    assert (home / ".config" / "gatehouse" / "vet" / "frisk.lock").read_text() == lock
+
+
+# -- HIGH-3: a server that ignores SIGTERM cannot hang the scan ----------------------------
+
+
+def test_a_server_ignoring_sigterm_is_bounded(home):
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"stuck": {
+        "command": "/bin/sh", "args": ["-c", "trap '' TERM; sleep 60"]}}})
+    env = {**env_for(home), "GATEHOUSE_VET_TIMEOUT": "3"}
+    start = time.monotonic()
+    out = subprocess.run([str(Path(sys.prefix) / "bin" / "gatehouse"), "scan", "--all"],
+                         capture_output=True, text=True, env=env, cwd=home, timeout=120)
+    assert time.monotonic() - start < 30, "scan did not kill a TERM-ignoring server"
+    assert out.returncode == 2 and "cursor/stuck" in out.stdout
+
+
+# -- HIGH-4 / HIGH-5: status tells the truth -----------------------------------------------
+
+
+def test_status_is_not_protected_when_hooks_are_disabled(home):
+    gh(home, "setup", "--yes", "--skip-scan")
+    settings = home / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    write_json(home / ".claude" / "settings.local.json", {"disableAllHooks": True})
+    out = gh(home, "status")
+    assert out.returncode == 1 and "disableAllHooks" in out.stdout
+    assert json.loads(settings.read_text()) == data
+
+
+def test_status_flags_servers_never_vetted_and_failed_scans(home):
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"a": fixture_server("benign")}})
+    gh(home, "scan", "--all")
+    write_json(home / ".claude.json", {"mcpServers": {"new": fixture_server("benign")}})
+    out = gh(home, "status")
+    assert out.returncode == 1 and "claude-code/new" in out.stdout and "not vetted" in out.stdout
+
+
+# -- MEDIUM-6 / MEDIUM-7: discovery ---------------------------------------------------------
+
+
+def test_claude_config_dir_moves_claude_json(home, tmp_path):
+    ccdir = tmp_path / "cc"
+    ccdir.mkdir()
+    write_json(ccdir / ".claude.json", {"mcpServers": {"in-ccdir": {"command": "a"}}})
+    found = discover_servers(home, {"CLAUDE_CONFIG_DIR": str(ccdir)}, cwd=home)
+    assert [s.key for s in found.servers] == ["claude-code/in-ccdir"]
+
+
+def test_local_scope_wins_over_project_and_user(home, tmp_path):
+    project = tmp_path / "p"
+    write_json(home / ".claude.json", {
+        "mcpServers": {"dup": {"command": "user"}},
+        "projects": {str(project): {"mcpServers": {"dup": {"command": "local"}},
+                                    "enableAllProjectMcpServers": True}}})
+    write_json(project / ".mcp.json", {"mcpServers": {"dup": {"command": "project"}}})
+    [server] = discover_servers(home, {}, cwd=project).servers
+    assert server.entry["command"] == "local"
+
+
+def test_one_malformed_entry_does_not_poison_the_rest(home):
+    write_json(home / ".claude.json", {"mcpServers": {"bad": {"command": ["x"]},
+                                                       "good": {"command": "a"}}})
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"bad2": {"command": 3},
+                                                               "ok": {"command": "b"}}})
+    found = discover_servers(home, {}, cwd=home)
+    assert sorted(s.key for s in found.servers) == ["claude-code/good", "cursor/ok"]
+    assert len(found.problems) == 2
+
+
+# -- MEDIUM-8: --client does not erase other clients' baselines -----------------------------
+
+
+def test_setup_for_one_client_keeps_other_baselines(home):
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"c": fixture_server("benign")}})
+    write_json(home / ".claude.json", {"mcpServers": {"u": fixture_server("benign")}})
+    gh(home, "scan", "--all")
+    gh(home, "setup", "--yes", "--client", "cursor")
+    assert gh(home, "verify", "--all").returncode == 0
+    last = json.loads((home / ".config/gatehouse/vet/last-scan.json").read_text())
+    assert {r["key"] for r in last["results"]} == {"cursor/c", "claude-code/u"}
+
+
+# -- MEDIUM-9: mode is atomic, all-or-nothing, and tolerates comments -----------------------
+
+
+def test_mode_handles_a_trailing_comment_and_switches_every_client(home):
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"c": {"command": "x"}}})
+    gh(home, "setup", "--yes", "--skip-scan")
+    cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
+    cfg.write_text(cfg.read_text().replace("mode: observe", "mode: observe   # rollout"))
+    out = gh(home, "mode", "enforce")
+    assert out.returncode == 0, out.stdout + out.stderr
+    import re
+
+    assert re.findall(r"(?m)^mode:.*$", cfg.read_text()) == ["mode: enforce   # rollout"]
+    status = gh(home, "status").stdout
+    assert status.count("mode: enforce") == 2 and "mode: observe" not in status
+
+
+def test_mode_changes_nothing_when_one_client_config_is_broken(home):
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"c": {"command": "x"}}})
+    gh(home, "setup", "--yes", "--skip-scan")
+    gdir = home / ".config" / "gatehouse"
+    (gdir / "cursor.yaml").write_text("servers: {c: {command: x}}\nmode: observe\nbogus: 1\n")
+    before = (gdir / "claude-code.yaml").read_text()
+    assert gh(home, "mode", "enforce").returncode == 1
+    assert (gdir / "claude-code.yaml").read_text() == before
+
+
+# -- LOW-11: uninstall does not leave server tokens behind ----------------------------------
+
+
+def test_uninstall_removes_the_vet_copy_of_server_env(home):
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"c": {
+        **fixture_server("benign"), "env": {"PYTHONPATH": str(ROOT), "TOKEN": "tok-123"}}}})
+    gh(home, "setup", "--yes")
+    gh(home, "uninstall", "--yes")
+    leftovers = [p for p in (home / ".config" / "gatehouse").rglob("*")
+                 if p.is_file() and "tok-123" in p.read_text(errors="ignore")
+                 and p.parent.name != "backups" and not p.name.endswith(".yaml")]
+    assert leftovers == []
+
+
+def test_all_flag_is_recognised_anywhere(home):
+    assert "unrecognized" not in gh(home, "scan", "--quiet", "--all").stderr
+    os.environ.get("X")  # keep import used

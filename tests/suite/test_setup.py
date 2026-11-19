@@ -64,7 +64,8 @@ def test_discovers_every_claude_code_scope(home):
     project = home / "proj"
     write_json(home / ".claude.json", {
         "mcpServers": {"user-srv": {"command": "a"}},
-        "projects": {str(project): {"mcpServers": {"local-srv": {"command": "b"}}},
+        "projects": {str(project): {"mcpServers": {"local-srv": {"command": "b"}},
+                                    "enabledMcpjsonServers": ["proj-srv"]},
                      "/elsewhere": {"mcpServers": {"other-proj": {"command": "c"}}}},
     })
     write_json(project / ".mcp.json", {"mcpServers": {"proj-srv": {"url": "https://x.example"}}})
@@ -126,7 +127,11 @@ def test_setup_protects_vets_guards_and_uninstall_restores(home, tmp_path):
     out = gh(home, "setup", "--yes")
     assert out.returncode == 0, out.stderr
     assert "[FAIL] cursor/notes" in out.stdout and "[ok  ] claude-desktop/clock" in out.stdout
-    assert out.stdout.index("Vet:") < out.stdout.index("claude-code:"), "verdicts come first"
+    # Order (cold review HIGH-1): the plan and what vetting will start come first; servers are
+    # started only after consent; verdicts are shown before the configs are rewritten.
+    text = out.stdout
+    assert text.index("claude-code:") < text.index("will be started") < text.index("Vet:") \
+        < text.index("claude-code: protected")
     hooks = json.loads(settings.read_text())
     assert json.loads(settings.read_text())["permissions"] == {"allow": ["Bash(ls:*)"]}
     pre = hooks["hooks"]["PreToolUse"]
@@ -215,5 +220,8 @@ def test_scan_all_vets_every_agent_and_exits_by_the_worst_verdict(home):
     out = gh(home, "scan", "--all")
     assert out.returncode == 2, out.stdout + out.stderr
     assert "[FAIL] cursor/notes" in out.stdout and "[ok  ] claude-code/clock" in out.stdout
+    # The server changed since it was vetted: reported, baseline kept, until accepted.
     write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"notes": fixture_server("benign")}})
+    assert gh(home, "scan", "--all").returncode == 2
+    assert gh(home, "scan", "--all", "--accept-changes").returncode == 0
     assert gh(home, "scan", "--all").returncode == 0

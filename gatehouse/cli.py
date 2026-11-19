@@ -117,11 +117,12 @@ def _vet(verb: str) -> Callable[[list[str]], int]:
     """`scan`/`verify` go to the vetter; with `--all` they cover every configured server."""
 
     def route(argv: list[str]) -> int:
-        if argv[:1] == ["--all"]:
+        if "--all" in argv:
             from gatehouse import setup
 
+            rest = [a for a in argv if a != "--all"]
             fn = setup.scan_all if verb == "scan" else setup.verify_all
-            return _call(lambda: fn(argv[1:]))
+            return _call(lambda: fn(rest))
         return _frisk([verb, *argv])
 
     return route

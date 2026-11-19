@@ -50,22 +50,37 @@ def _root_cause_name(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+# Time the MCP SDK needs to shut a server down after the deadline: close stdin and wait, then
+# SIGTERM the server's process group and wait, then SIGKILL it (2 s + 2 s in mcp 1.27).
+SHUTDOWN_GRACE = 10.0
+
+
 async def _enumerate(target: Target, timeout: float | None = None) -> Inventory:
     import anyio
 
-    if timeout is not None:
+    if timeout is None:
+        return await _enumerate_inner(target)
+    # The deadline applies INSIDE the connection (see _enumerate_inner), so on expiry the SDK's
+    # shutdown still runs and kills the server's whole process group. Wrapping the connection
+    # itself in the deadline cancelled that shutdown and orphaned any server that ignored
+    # SIGTERM — an untrusted process left running after the scan. The outer bound only stops
+    # a shutdown that itself hangs.
+    with anyio.fail_after(timeout + SHUTDOWN_GRACE):
+        return await _enumerate_inner(target, timeout)
+
+
+async def _enumerate_inner(target: Target, timeout: float | None = None) -> Inventory:
+    import anyio
+
+    async with _open_transport(target) as (read_stream, write_stream):
         with anyio.fail_after(timeout):
-            return await _enumerate_inner(target)
-    return await _enumerate_inner(target)
+            return await _enumerate_session(target, read_stream, write_stream)
 
 
-async def _enumerate_inner(target: Target) -> Inventory:
+async def _enumerate_session(target: Target, read_stream, write_stream) -> Inventory:
     from mcp import ClientSession
 
-    async with (
-        _open_transport(target) as (read_stream, write_stream),
-        ClientSession(read_stream, write_stream) as session,
-    ):
+    async with ClientSession(read_stream, write_stream) as session:
         try:
             init = await session.initialize()
         except Exception as exc:

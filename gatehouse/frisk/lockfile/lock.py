@@ -124,6 +124,18 @@ def read_config_lock(path: str | Path) -> dict[str, list[tuple[str, str]]]:
     return sections
 
 
+def write_config_sections(path: str | Path,
+                          sections: dict[str, list[tuple[str, str]]]) -> None:
+    """Write sections exactly as :func:`read_config_lock` returns them — for a caller that
+    merges locks (keeping one server's baseline while re-locking another) without ever
+    formatting lock text itself."""
+    lines = [_HEADER]
+    for name, entries in sections.items():
+        lines.append(f"{_SECTION}{name}")
+        lines += [f"{digest}{_SEP}{ref}" for digest, ref in entries]
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def lock_name(server_name: str) -> str:
     """The section name a server is locked under (C0-escaped, as written)."""
     return _lock_key(server_name)
