@@ -255,6 +255,7 @@ class ClassificationEngine:
                     count=1,
                     context=f"Filename match: {matched}",
                     human_description=rule.human_description,
+                    kind=rule.rule_type,
                 ))
                 logger.debug("Metadata rule matched: %s on %s", rule.name, matched)
 
@@ -343,6 +344,7 @@ class ClassificationEngine:
                 count=len(matches),
                 context=line_info,
                 human_description=rule.human_description,
+                kind=rule.rule_type,
             ))
             logger.debug("Regex rule matched: %s (%d occurrences)", rule.name, len(matches))
 
@@ -389,6 +391,7 @@ class ClassificationEngine:
                     f" of {len(rule.keywords)} patterns"
                 ),
                 human_description=rule.human_description,
+                kind=rule.rule_type,
             ))
             logger.debug("Keyword rule matched: %s (%d total matches)", rule.name, match_count)
 
@@ -448,6 +451,7 @@ class ClassificationEngine:
                 count=len(matched_headers),
                 context=f"PII column headers detected: {len(matched_headers)} columns",
                 human_description=rule.human_description,
+                kind=rule.rule_type,
             ))
 
         return findings
@@ -488,6 +492,7 @@ class ClassificationEngine:
                 count=len(matched_keys),
                 context=f"PII JSON keys detected: {len(matched_keys)} keys",
                 human_description=rule.human_description,
+                kind=rule.rule_type,
             ))
 
         return findings
@@ -552,6 +557,7 @@ class ClassificationEngine:
                 count=len(matched_keys),
                 context=f"Secret keys with values detected: {len(matched_keys)} keys",
                 human_description=rule.human_description,
+                kind=rule.rule_type,
             ))
 
         return findings
@@ -606,6 +612,7 @@ class ClassificationEngine:
                 count=len(matched_columns),
                 context=f"PII columns in SQL structure: {len(matched_columns)} columns",
                 human_description=rule.human_description,
+                kind=rule.rule_type,
             ))
 
         return findings

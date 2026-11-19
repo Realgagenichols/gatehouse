@@ -22,6 +22,8 @@ def isolated_home(tmp_path_factory, monkeypatch):
         "GATEHOUSE_DLP_CONFIG", "DLPGUARD_CONFIG", "GATEHOUSE_DLP_LOG",
         "GATEHOUSE_DLP_BUDGET_SECONDS", "DLPGUARD_LOG_FILE", "DLPGUARD_LOG_LEVEL",
         "DLPGUARD_MAX_FILE_SIZE", "DLPGUARD_SAMPLE_SIZE",
+        "GATEHOUSE_DLP_LOG_FILE", "GATEHOUSE_DLP_LOG_LEVEL",
+        "GATEHOUSE_DLP_MAX_FILE_SIZE", "GATEHOUSE_DLP_SAMPLE_SIZE",
     ):
         monkeypatch.delenv(var, raising=False)
     return home

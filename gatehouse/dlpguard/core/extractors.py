@@ -9,6 +9,8 @@ import logging
 import mimetypes
 import os
 
+from gatehouse.dlpguard.core.config import env_setting
+
 logger = logging.getLogger(__name__)
 
 # Text-like extensions that can be read directly
@@ -34,11 +36,11 @@ DEFAULT_SAMPLE_SIZE = 1_000_000
 
 
 def get_max_file_size() -> int:
-    return int(os.environ.get("DLPGUARD_MAX_FILE_SIZE", DEFAULT_MAX_FILE_SIZE))
+    return int(env_setting("MAX_FILE_SIZE") or DEFAULT_MAX_FILE_SIZE)
 
 
 def get_sample_size() -> int:
-    return int(os.environ.get("DLPGUARD_SAMPLE_SIZE", DEFAULT_SAMPLE_SIZE))
+    return int(env_setting("SAMPLE_SIZE") or DEFAULT_SAMPLE_SIZE)
 
 
 def extract_text(file_path: str) -> tuple[str, str]:
