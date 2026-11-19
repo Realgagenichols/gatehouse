@@ -50,7 +50,26 @@ class MetadataHygiene:
                 scan_item_leaves(self.id, item, _RULES, field_filter=model_visible_text)
             )
         findings.extend(self._check_server_identity(inventory))
+        findings.extend(self._check_truncation(inventory))
         return findings
+
+    def _check_truncation(self, inventory: Inventory) -> list[Finding]:
+        # HIGH, unlike the rest of D7: definitions past the cap were never looked at, so
+        # "no findings" would be a claim about items frisk did not see (R10).
+        return [
+            Finding(
+                detector=self.id,
+                severity=Severity.HIGH,
+                item_ref="(server)",
+                field=kind,
+                message=(
+                    f"{kind} listing hit the page cap and was truncated — the remaining "
+                    "definitions were NOT scanned or locked"
+                ),
+                evidence=Evidence(category="enumeration-truncated"),
+            )
+            for kind in inventory.truncated
+        ]
 
     def _check_server_identity(self, inventory: Inventory) -> list[Finding]:
         info = inventory.server_info

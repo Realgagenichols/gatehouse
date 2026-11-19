@@ -409,11 +409,22 @@ def _honeypot_line(f: Finding) -> str:
     return f"honeypot: [{f.severity.name}] {c0_escape(f.item_ref)} — {c0_escape(f.message)}"
 
 
+def _truncated_message(inventory: Inventory) -> str:
+    """Why a verify cannot answer: an enumeration cut off at the page cap proves nothing about
+    the definitions past it, so "no drift" would be a claim about items never fetched (R10)."""
+    return (
+        f"{', '.join(inventory.truncated)} listing hit the page cap — the server was NOT "
+        "fully enumerated, so it cannot be verified against the lockfile"
+    )
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     if not args.target:
         raise UsageError("no target given: frisk verify <command-or-url>")
     locked = read_lock(args.lock)
     inventory, honeypot_findings = _enumerate(args)
+    if inventory.truncated:
+        raise ConnectorError(_truncated_message(inventory))
     diff = diff_lock(locked, inventory)
     sys.stdout.write(render_diff(diff))
     # A verify run that catches the server stealing decoy credentials must not exit 0,

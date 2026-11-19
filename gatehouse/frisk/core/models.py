@@ -79,6 +79,10 @@ class Inventory:
     # channel" is not evidence of "not provided by the server" (Pattern 2). The CLI
     # connector always sees the initialize result, so it always leaves this True.
     server_info_known: bool = True
+    # List kinds ("tools" / "resources" / "prompts") whose pagination hit the connector's
+    # page cap, so `items` is known to be INCOMPLETE for them (R10). Never silent: D7 raises
+    # a HIGH finding per kind, and `verify` refuses to call such an inventory unchanged.
+    truncated: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
