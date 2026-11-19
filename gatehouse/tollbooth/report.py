@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from gatehouse.tollbooth.audit import OBSERVED_OUTCOMES, AuditError, _event_ts, _safe, _split_lines
+from gatehouse.tollbooth.audit import OBSERVED_OUTCOMES, _event_ts, _read_lines, _safe
 
 TOP_TOOLS = 5
 
@@ -76,16 +76,12 @@ def read_events_tolerant(path: str | Path) -> tuple[list[object], int]:
     summary (R18). Integrity is judged separately by verify_chain; this reader
     never vouches for anything. Values are never echoed (Pattern 11)."""
     path = Path(path)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
     events: list[object] = []
     unparsed = 0
-    for line in _split_lines(text):
+    for line in _read_lines(path):
         try:
-            events.append(json.loads(line))
-        except (ValueError, RecursionError):  # see audit._split_lines note
+            events.append(json.loads(line))  # a None (undecodable) line: TypeError
+        except (ValueError, RecursionError, TypeError):  # see the audit.py note on json.loads
             unparsed += 1
     return events, unparsed
 

@@ -16,7 +16,6 @@ from gatehouse.tollbooth.audit import (
     audit_key_from_env,
     query_events,
     replay_session,
-    tail_state,
     verify_chain,
 )
 from gatehouse.tollbooth.config import (
@@ -260,9 +259,10 @@ def cmd_run(config_path: str) -> int:
     from gatehouse.tollbooth.upstream import UpstreamError
 
     config = load_config(config_path)
-    # Seed the chain from an existing log BEFORE opening it for append, so the
-    # chain spans gateway restarts (R8).
-    audit_resume = tail_state(config.audit.log) if config.audit.log else None
+    # The chain spans gateway restarts (R8): with a log file the logger seeds
+    # itself from the file's tail on its first write — and recovers from a
+    # damaged tail there (suite R16) instead of refusing to start.
+    audit_resume = None
     with ExitStack() as stack:
         audit_stream = _open_audit_stream(config, stack)
         try:
@@ -325,6 +325,23 @@ def cmd_audit_verify(log_path: str) -> int:
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 1
     mode = "hmac-sha256 (keyed)" if key else "sha256 (unkeyed)"
+    if head.recovered:
+        # Suite R16: the links hold, but the log was damaged and restarted —
+        # events may be missing at each point. A finding (exit 1), never an OK.
+        for run in head.recovered:
+            print(
+                f"gatehouse: {log_path} line {run.line}: {run.skipped_lines} corrupt "
+                "line(s) — the chain was restarted after them; events written "
+                "there may be lost",
+                file=sys.stderr,
+            )
+        print(
+            f"CORRUPT (recovered): {head.events} event(s), head seq={head.seq} "
+            f"hash={head.digest}, mode={mode}. Review the damage, then archive "
+            "this log to start a clean chain.",
+            file=sys.stderr,
+        )
+        return 1
     if head.seq is None:
         print(f"OK: 0 events, mode={mode}")
     else:
@@ -440,9 +457,11 @@ def cmd_report(args: argparse.Namespace) -> int:
         )
     try:
         head = verify_chain(log_path, key=audit_key_from_env())
-        integrity = Integrity(
-            ok=True, detail=f"{head.events} event(s), head seq={head.seq}"
-        )
+        detail = f"{head.events} event(s), head seq={head.seq}"
+        if head.recovered:
+            lost = sum(run.skipped_lines for run in head.recovered)
+            detail += f"; chain restarted after {lost} corrupt line(s)"
+        integrity = Integrity(ok=not head.recovered, detail=detail)
     except AuditError as exc:
         # Location-only message (path/line/seq) — never event contents.
         integrity = Integrity(ok=False, detail=str(exc))

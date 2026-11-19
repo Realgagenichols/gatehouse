@@ -39,7 +39,8 @@ class Pattern:
     id: str
     regex: re.Pattern[str]
     specificity: int
-    validator: Callable[[str], bool] | None = None
+    # Receives the regex match; False drops it (placeholders, references).
+    validator: Callable[[re.Match[str]], bool] | None = None
 
 
 def luhn_check(number: str) -> bool:
@@ -58,16 +59,64 @@ def luhn_check(number: str) -> bool:
 
 
 _PLACEHOLDER = re.compile(
-    r"^(?:\$\{.*\}|<.*>|\{\{.*\}\}|change_?me|todo|placeholder|dummy"
-    r"|your_.*_here|x{4,}|\*{4,}|•{4,})$",
+    r"^(?:\$\{.*\}|<.*>|\{\{.*\}\}|\[redacted[^\]]*\]|change_?me|todo|placeholder|dummy"
+    r"|(?:redacted)+|your_.*_here|(?:example_?(?:key)?)+|x{4,}|\*{4,}|•{4,})$",
     re.IGNORECASE,
 )
 
+# R17: a REFERENCE to a secret is not the secret. Each exemption is as narrow
+# as its syntax, because every one of them is a way for a real value to pass:
+#  - shell/template expansion: `${…}`, `$(…)`, `{{ … }}`, or a whole `$NAME`
+#    (env-style capitals, or a plain lowercase word) — never inside single
+#    quotes, where a shell does not expand;
+#  - and, for UNQUOTED values only (a quoted value is a literal):
+#    a call or subscript on a digit-free name (`os.environ[`, `getenv(`),
+#    a dotted path ending in a constant or a secret's name
+#    (`process.env.DB_PASSWORD`, `self.password`), or an identifier that names
+#    a secret (`password`, `db_password`, `dbPassword`).
+_SECRET_WORD = r"(?:password|passwd|pwd|secret|token|key)"
+_REFERENCE = re.compile(
+    r"^(?:\$\{|\$\(|\{\{|\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)[),;]*$)"
+)
+_CODE_EXPRESSION = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z_.]*[\[(]"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.(?:[A-Z][A-Z0-9_]*|(?i:[a-z_]*" + _SECRET_WORD
+    + r"[a-z_]*))[),;]*$"
+    r"|(?i:" + _SECRET_WORD + r"|api_?key)[),;]*$"
+    r"|(?=[A-Za-z]*_)(?i:[a-z_]*" + _SECRET_WORD + r"[a-z_]*)[),;]*$"
+    r"|[a-z]+(?:Password|Passwd|Pwd|Secret|Token|Key)[A-Za-z]*[),;]*$)"
+)
+_PLACEHOLDER_WORDS = re.compile(r"(?i)your|example|placeholder|redacted|change_?me|x{6,}")
 
-def _assignment_value_is_real(match: str) -> bool:
-    """For key=value matches: reject masked/placeholder values (FP control)."""
-    value = re.split(r"[=:]", match, maxsplit=1)[1].strip().strip("'\"")
-    return not _PLACEHOLDER.match(value)
+
+def _assignment_value_is_real(match: re.Match[str]) -> bool:
+    """For key=value matches: reject masked/placeholder values and references
+    to a secret held elsewhere (FP control; R17)."""
+    value = match.group("value")
+    # The character just before the value says whether (and how) it was quoted.
+    quote = match.string[match.start("value") - 1 : match.start("value")]
+    if _PLACEHOLDER.match(value):
+        return False
+    if quote != "'" and _REFERENCE.match(value):
+        return False
+    return quote in ("'", '"') or not _CODE_EXPRESSION.match(value)
+
+
+def _token_is_real(match: re.Match[str]) -> bool:
+    """For prefixed provider tokens: documentation stand-ins (`sk-xxxx…`,
+    `sk-your-key-here`) share the prefix but not the entropy — a real token
+    mixes digits with at least 8 distinct characters and names no placeholder."""
+    token = match.group()
+    return (
+        any(c.isdigit() for c in token)
+        and len(set(token)) >= 8
+        and not _PLACEHOLDER_WORDS.search(token)
+    )
+
+
+def _bearer_is_real(match: re.Match[str]) -> bool:
+    value = match.group("value")
+    return _token_is_real(match) and not _REFERENCE.match(value)
 
 
 # PAN brand formats (Visa / Mastercard incl. 2-series / Amex / Discover), Luhn-gated.
@@ -89,6 +138,11 @@ _PRIVATE_KEY = (
     rf"(?:[\s\S]*?-----END\s+{_PEM_KIND}PRIVATE\s+KEY-----)?"
 )
 
+# After a key name: an optional closing quote (JSON/YAML-quoted keys; escaped
+# as `\"` when the JSON sits inside a shell string), the delimiter, and the
+# value's optional opening quote.
+_KEY_END = r"""\\?['"]?\s*[=:]\s*\\?['"]?"""
+
 PATTERNS: list[Pattern] = [
     # Exact-format secrets — specificity 3.
     Pattern("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), 3),
@@ -96,17 +150,63 @@ PATTERNS: list[Pattern] = [
         "github-token",
         re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{60,}\b"),
         3,
+        validator=_token_is_real,
+    ),
+    Pattern(
+        "anthropic-api-key",
+        re.compile(r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{32,}"),
+        3,
+        validator=_token_is_real,
+    ),
+    Pattern(
+        "openai-api-key",
+        # Legacy keys are one alphanumeric run; scoped keys carry a named
+        # prefix. `sk-ant-…` matches neither branch, so the two ids never tie.
+        re.compile(
+            r"(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{32,}"
+            r"|[A-Za-z0-9]{32,})"
+        ),
+        3,
+        validator=_token_is_real,
+    ),
+    Pattern(
+        "slack-token",
+        re.compile(r"\bxox[abpr]-[A-Za-z0-9-]{20,}"),
+        3,
+        validator=_token_is_real,
+    ),
+    Pattern(
+        "stripe-key",
+        re.compile(r"\b[sr]k_live_[A-Za-z0-9]{20,}"),
+        3,
+        validator=_token_is_real,
+    ),
+    Pattern(
+        "google-api-key",
+        re.compile(r"\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
+        3,
+        validator=_token_is_real,
+    ),
+    Pattern(
+        "jwt",
+        re.compile(
+            r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+        ),
+        3,
+        validator=_token_is_real,
     ),
     Pattern("private-key-pem", re.compile(_PRIVATE_KEY), 3),
     # Structured formats with validation/required context — specificity 2.
     Pattern(
         "aws-secret-key",
         re.compile(
-            r"(?i)(?:aws_secret_access_key|aws_secret)\s*[=:]\s*['\"]?(?P<value>[A-Za-z0-9/+=]{40})"
+            r"(?i)(?:aws_secret_access_key|aws_secret)" + _KEY_END
+            + r"(?P<value>[A-Za-z0-9/+=]{40})"
         ),
         2,
+        validator=_assignment_value_is_real,
     ),
-    Pattern("pan", re.compile(_PAN), 2, validator=luhn_check),
+    Pattern("pan", re.compile(_PAN), 2, validator=lambda m: luhn_check(m.group())),
     Pattern(
         "connection-string",
         # Credentials (user:pass@) required: a plain DB URL is not sensitive.
@@ -127,8 +227,8 @@ PATTERNS: list[Pattern] = [
     Pattern(
         "api-key-assignment",
         re.compile(
-            r"(?i)(?:api[_-]?key|apikey|api[_-]?secret|api[_-]?token)\s*[=:]\s*"
-            r"['\"]?(?P<value>[A-Za-z0-9_-]{20,})"
+            r"(?i)(?:api[_-]?key|apikey|api[_-]?secret|api[_-]?token)" + _KEY_END
+            + r"(?P<value>[A-Za-z0-9_-]{20,})"
         ),
         1,
         validator=_assignment_value_is_real,
@@ -137,9 +237,21 @@ PATTERNS: list[Pattern] = [
         "password-assignment",
         # `pwd:` is shell-output noise (the command, working dirs) — pwd only
         # counts with `=`; password/passwd accept `=` or `:`.
-        re.compile(r"(?i)(?:(?:password|passwd)\s*[=:]|pwd\s*=)\s*['\"]?(?P<value>[^\s'\"]{8,})"),
+        # The value may not END in a backslash: inside a shell string the closing
+        # quote arrives escaped (`\"`), and that escape is not part of the secret.
+        re.compile(
+            r"(?i)(?:(?:password|passwd)" + _KEY_END
+            + r"|pwd\s*=\s*['\"]?)(?P<value>[^\s'\"]{7,}[^\s'\"\\])"
+        ),
         1,
         validator=_assignment_value_is_real,
+    ),
+    Pattern(
+        "bearer-token",
+        # Generic: a JWT or provider key carried as a bearer wins the overlap.
+        re.compile(r"(?i)\bBearer\s+(?P<value>[A-Za-z0-9._~+/-]{20,}=*)"),
+        1,
+        validator=_bearer_is_real,
     ),
 ]
 
@@ -178,7 +290,7 @@ def scan(text: str, patterns: list[Pattern] | None = None) -> list[Detection]:
     for pattern in patterns:
         has_value = "value" in pattern.regex.groupindex
         for match in pattern.regex.finditer(text):
-            if pattern.validator is not None and not pattern.validator(match.group()):
+            if pattern.validator is not None and not pattern.validator(match):
                 continue
             if has_value and match.group("value") is not None:
                 rstart, rend = match.start("value"), match.end("value")
@@ -205,6 +317,15 @@ def scan(text: str, patterns: list[Pattern] | None = None) -> list[Detection]:
 # results are redacted in place. Both overridable per pattern via config.
 
 REQUEST_ACTIONS = ("block", "allow")
+
+# R17: contact details are ordinary content of the files an agent authors
+# (a README, a fixture, a contact page), so PII-only findings do not block the
+# client's own file-writing tools by default. Secrets and PAN/SSN still do,
+# and `requests: block` on the pattern restores the strict behaviour. The
+# server name mirrors config.VIRTUAL_SERVER (config imports this module).
+FILE_AUTHORING_SERVER = "claude"
+FILE_AUTHORING_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
+PII_PATTERN_IDS = frozenset({"us-phone"})
 RESULT_ACTIONS = ("redact", "block", "allow")
 
 
@@ -253,10 +374,12 @@ class DlpRequestInterceptor:
         _validate_overrides(self.overrides, REQUEST_ACTIONS, "request")
 
     def check_request(self, call: ToolCall) -> PolicyResult:
+        authoring = call.server == FILE_AUTHORING_SERVER and call.tool in FILE_AUTHORING_TOOLS
         found: set[str] = set()
         for text in _iter_strings(call.args):
             for det in scan(text):
-                if self.overrides.get(det.pattern_id, "block") == "block":
+                default = "allow" if authoring and det.pattern_id in PII_PATTERN_IDS else "block"
+                if self.overrides.get(det.pattern_id, default) == "block":
                     found.add(det.pattern_id)
         if found:
             names = ",".join(sorted(found))

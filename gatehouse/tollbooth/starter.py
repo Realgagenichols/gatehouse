@@ -27,14 +27,16 @@ _RULES: tuple[tuple[str, str, str, str, str, str], ...] = (
     ),
     (
         "credential-file-read", "require-approval", "Read", "file_path",
-        r"(/\.ssh/id_[a-z0-9_]+$|/\.aws/credentials$"
+        # (?i): macOS filesystems are case-insensitive — /.AWS/Credentials is
+        # the same file.
+        r"(?i)(/\.ssh/id_[a-z0-9_]+$|/\.aws/credentials$"
         r"|(^|/)\.env(\.(?!example$|sample$|template$)[A-Za-z0-9_-]+)?$"
         r"|/\.netrc$|/\.pgpass$|/\.docker/config\.json$|/\.kube/config$)",
         "Reading a credential file (SSH key, AWS creds, .env, ...).",
     ),
     (
         "credential-file-cat", "require-approval", "Bash", "command",
-        r"\b(cat|less|more|head|tail|bat|cp|scp)\b[^|;&]*"
+        r"(?i)\b(cat|less|more|head|tail|bat|cp|scp)\b[^|;&]*"
         r"(\.ssh/id_[a-z0-9_]+\b(?!\.pub)|\.aws/credentials|\.env\b(?!\.(example|sample|template))"
         r"|\.netrc|\.pgpass|\.kube/config)",
         "The same credential files, read through the shell.",
@@ -54,9 +56,16 @@ _RULES: tuple[tuple[str, str, str, str, str, str], ...] = (
         "curl-upload", "require-approval", "Bash", "command",
         # Loopback targets are excluded: posting a fixture to a local dev server
         # is everyday testing, and a noisy first report gets gatehouse removed.
-        r"^(?!.*\b(localhost|127\.0\.0\.1)\b)"
-        r".*\bcurl\b.*(\s(-d|--data(-binary|-raw|-urlencode)?)\s*@|\s-F\s*\S*=@"
-        r"|\s(-T|--upload-file)\s)",
+        # The exclusion applies only when nothing after `curl` names another
+        # host by URL: "localhost" before the command, in a URL path, or beside
+        # a remote URL does not silence the rule, and `localhost:x@evil.com`
+        # is not loopback. (A remote host written WITHOUT a scheme next to a
+        # quoted "localhost" still slips through — a tripwire, not a boundary.)
+        # (?s): continuations and multi-line scripts are one command string.
+        r"(?is)\bcurl\b(?=.*(\s(-d|--data(-binary|-raw|-urlencode)?)\s*@|\s-F\s*\S*=@"
+        r"|\s(-T|--upload-file)\s))"
+        r"((?=.*https?://(?!(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))"
+        r"|(?!.*[\s'\"](https?://)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))",
         "Uploading a local file with curl to a remote host (an exfiltration shape).",
     ),
 )
