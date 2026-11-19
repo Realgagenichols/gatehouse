@@ -1,0 +1,481 @@
+"""Structured audit logging: one JSONL event per gateway decision (S1).
+
+Events record WHAT was decided (server, tool, decision, rule/pattern id) and
+never WHY-payloads (argument or content values). M3 makes the log tamper-
+evident (R8): every event carries a monotonic `seq` and a `prev` field holding
+the SHA-256 hash of the preceding event line, so edits, deletions, and
+reordering break the chain.
+"""
+
+import hashlib
+import hmac
+import json
+import os
+import threading
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TextIO
+
+# v3 (R16): decision events may carry `observed` — what enforce mode WOULD have
+# done when the gateway ran in observe mode. `decision` still records what
+# actually happened (allow), so the record never disagrees with enforcement.
+SCHEMA_VERSION = 3
+OBSERVED_OUTCOMES = ("deny", "require-approval", "redact", "withhold")
+# `prev` of the first event in a file. A chain truncated back to its first
+# event still verifies — end-truncation is detected by comparing the chain
+# head reported by `verify` against an externally recorded head.
+GENESIS = "genesis"
+
+
+# json.loads on a hostile line raises more than JSONDecodeError: ValueError for
+# an integer over 4300 digits, RecursionError for deep nesting. Every reader of
+# a log catches (ValueError, RecursionError) — JSONDecodeError is a ValueError.
+
+
+def _split_lines(text: str) -> list[str]:
+    """Frame events on '\\n' ONLY — the writer's framing. str.splitlines()
+    also splits on U+2028/U+2029/U+0085, which json.dumps(ensure_ascii=False)
+    leaves raw inside strings, so an upstream-controlled value containing one
+    would make a self-written log unverifiable (section-2 review finding)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # trailing newline, not an empty record
+    return lines
+
+
+class AuditError(Exception):
+    """Audit trail problem (unreadable/invalid log). Messages carry the path
+    and location, never line contents — a log fed back to us is external
+    input that may embed payloads (Pattern 11)."""
+
+
+def tail_state(path: str | Path) -> tuple[int, str] | None:
+    """(seq, raw line) of the last event in an existing log, or None if the
+    file is missing or empty. Used to seed the chain when appending (R8)."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
+    lines = _split_lines(text)
+    if not lines:
+        return None
+    last = lines[-1]
+    try:
+        seq = json.loads(last)["seq"]
+        # bool is an int subclass — a tampered `"seq": true` must not resume.
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            raise KeyError("seq")
+    except (ValueError, RecursionError, KeyError, TypeError) as exc:
+        # Line number + path only — never the line itself (Pattern 11).
+        raise AuditError(
+            f"cannot resume audit chain: {path} line {len(lines)} "
+            "is not a valid audit event"
+        ) from exc
+    return seq, last
+
+
+@dataclass(frozen=True)
+class ChainHead:
+    """Where a verified chain ends. Record (seq, digest) externally to detect
+    end-truncation — a chain cut back to any earlier event still verifies."""
+
+    events: int
+    seq: int | None  # None for an empty log
+    digest: str
+
+
+def verify_chain(path: str | Path, key: bytes | None = None) -> ChainHead:
+    """Validate the audit chain (R8): every line parses, seq is gapless, and
+    each `prev` matches the digest of the preceding line. Raises AuditError at
+    the first break — naming path/line/seq only, never event contents.
+    """
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
+
+    prev = GENESIS
+    expected_seq = 0
+    lines = _split_lines(text)
+    for lineno, line in enumerate(lines, start=1):
+        try:
+            event = json.loads(line)
+            seq = event["seq"]
+            claimed_prev = event["prev"]
+        except (ValueError, RecursionError, KeyError, TypeError) as exc:
+            raise AuditError(
+                f"audit chain invalid: {path} line {lineno} is not a valid audit event"
+            ) from exc
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            raise AuditError(
+                f"audit chain invalid: {path} line {lineno} has an invalid sequence number"
+            )
+        if seq != expected_seq:
+            raise AuditError(
+                f"audit chain broken: {path} line {lineno} — expected seq "
+                f"{expected_seq}, found {seq} (event deleted or reordered?)"
+            )
+        if claimed_prev != prev:
+            raise AuditError(
+                f"audit chain broken: {path} line {lineno} — prev hash mismatch "
+                "(an earlier event was modified, deleted, or reordered)"
+            )
+        prev = _line_digest(line, key)
+        expected_seq = seq + 1
+
+    if not lines:
+        return ChainHead(events=0, seq=None, digest=GENESIS)
+    return ChainHead(events=len(lines), seq=expected_seq - 1, digest=prev)
+
+
+def _read_events(path: str | Path) -> list[dict]:
+    """Parse a JSONL audit log. Loud on malformed lines — line number only,
+    never content (Pattern 11). Does NOT verify the chain; use verify_chain."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
+    parsed: list[dict] = []
+    for lineno, line in enumerate(_split_lines(text), start=1):
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                raise TypeError("not an object")
+        except (ValueError, RecursionError, TypeError) as exc:
+            raise AuditError(
+                f"audit log invalid: {path} line {lineno} is not a valid audit event"
+            ) from exc
+        parsed.append(event)
+    return parsed
+
+
+def _event_ts(event: dict) -> datetime | None:
+    """Best-effort event timestamp. The log is external input even though we
+    wrote it: a naive ts (foreign tool, tampering) is normalized to UTC so
+    time filters can't crash; unparseable ts → None (excluded by filters —
+    verify_chain is the integrity backstop)."""
+    try:
+        ts = datetime.fromisoformat(event["ts"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+
+
+def _as_utc(bound: datetime) -> datetime:
+    # Naive bounds are operator shorthand for UTC; event ts are always aware.
+    return bound if bound.tzinfo is not None else bound.replace(tzinfo=UTC)
+
+
+def query_events(
+    path: str | Path,
+    *,
+    server: str | None = None,
+    tool: str | None = None,
+    decision: str | None = None,
+    session: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[dict]:
+    """Filter audit events (R11). Field filters are exact matches; events
+    lacking a filtered field (e.g. session-start has no decision) are excluded
+    by that filter. since/until are inclusive; events without a parseable ts
+    are excluded by time filters — run `audit verify` for integrity."""
+    matched = []
+    for event in _read_events(path):
+        if server is not None and event.get("server") != server:
+            continue
+        if tool is not None and event.get("tool") != tool:
+            continue
+        if decision is not None and event.get("decision") != decision:
+            continue
+        if session is not None and event.get("session") != session:
+            continue
+        if since is not None or until is not None:
+            ts = _event_ts(event)
+            if ts is None:
+                continue
+            if since is not None and ts < _as_utc(since):
+                continue
+            if until is not None and ts > _as_utc(until):
+                continue
+        matched.append(event)
+    return matched
+
+
+# Escape C0 controls + DEL in rendered fields: tool names and (full-mode)
+# content are upstream-controlled, and replay is read mid-incident — raw
+# ANSI/newlines could fabricate or hide timeline lines (section-4 review).
+_CONTROL_ESCAPES = {c: f"\\x{c:02x}" for c in (*range(0x20), *range(0x7F, 0xA0))}
+# Bidi embeddings/overrides/isolates and directional marks can visually reorder
+# a rendered line (a finding next to the wrong tool name) — escape them too.
+_CONTROL_ESCAPES.update(
+    {c: f"\\u{c:04x}" for c in (0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A))}
+)
+
+
+def _safe(value: object) -> str:
+    return str(value).translate(_CONTROL_ESCAPES)
+
+
+def _render_event(event: dict) -> list[str]:
+    ts = _safe(event.get("ts", "?"))
+    kind = event.get("event", "?")
+    if kind == "session-start":
+        version = _safe(event.get("gateway_version", "?"))
+        digest = _safe(event.get("config_digest", "?"))
+        return [f"{ts}  session started — gateway {version}, config {digest[:12]}…"]
+    target = f"{_safe(event.get('server', '?'))}/{_safe(event.get('tool', '?'))}"
+    reason = event.get("reason_id")
+    suffix = f" ({_safe(reason)})" if reason else ""
+    call_id = event.get("call_id")
+    call = f" [call {_safe(str(call_id)[:8])}]" if call_id else ""
+    lines = [
+        f"{ts}  {_safe(event.get('path', '?')):7s} {target} → "
+        f"{_safe(event.get('decision', '?'))}{suffix}{call}"
+    ]
+    if "args" in event:
+        # json.dumps escapes all C0 controls on its own.
+        lines.append(f"        args: {json.dumps(event['args'], ensure_ascii=False)}")
+    if "content" in event:
+        lines.append(f"        content: {_safe(event['content'])}")
+    return lines
+
+
+def replay_session(path: str | Path, session_id: str) -> str:
+    """Chronological timeline of one session (R11). Renders recorded payloads
+    when present; a metadata-only session renders as a decision timeline."""
+    events = query_events(path, session=session_id)
+    if not events:
+        raise AuditError(f"no events for session {session_id!r} in {path}")
+    lines = [f"session {session_id} — {len(events)} event(s)"]
+    for event in events:
+        lines.extend(_render_event(event))
+    return "\n".join(lines)
+
+
+def audit_key_from_env() -> bytes | None:
+    """Chain key from TOLLBOOTH_AUDIT_KEY (env, never a CLI flag). With a key,
+    chain hashes are HMAC-SHA-256 — a rewritten file can't forge a valid chain
+    without it. The key itself is never logged or echoed."""
+    raw = os.environ.get("TOLLBOOTH_AUDIT_KEY")
+    return raw.encode("utf-8") if raw else None
+
+
+def _line_digest(line: str, key: bytes | None) -> str:
+    """Chain hash of one event line (no trailing newline), over UTF-8 bytes."""
+    data = line.encode("utf-8")
+    if key is not None:
+        return hmac.new(key, data, hashlib.sha256).hexdigest()
+    return hashlib.sha256(data).hexdigest()
+
+
+class AuditLogger:
+    """Writes one JSON object per line to a text stream; lines form a hash
+    chain (R8). seq/prev state is guarded by the same lock that serializes
+    writes — concurrent tool calls share one stream (Pattern 8).
+
+    With `path` set (M4/R15), the logger is file-aware: every emit takes an
+    exclusive flock and re-seeds seq/prev from the file tail when another
+    writer appended since our last write — so a long-running gateway and
+    short-lived `tollbooth hook` processes can share one log without breaking
+    the chain. POSIX-only (flock); tollbooth targets macOS/Linux.
+    """
+
+    def __init__(
+        self,
+        stream: TextIO,
+        *,
+        key: bytes | None = None,
+        resume: tuple[int, str] | None = None,
+        record: str = "metadata",
+        session_id: str | None = None,
+        path: str | Path | None = None,
+    ):
+        if record not in ("metadata", "full"):
+            # Enum-like options raise on unknown values at construction —
+            # a typo'd mode must not silently fall back (lessons.md).
+            raise ValueError(f"unknown audit record mode {record!r}")
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._key = key  # read once here; never logged (R8)
+        self._record = record
+        self._path = Path(path) if path is not None else None
+        # Byte size of the file after our last write; None = never written,
+        # which forces a tail re-seed on the first file-aware emit.
+        self._offset: int | None = None
+        # One logger per gateway run, so this IS the session id (R9) — unless
+        # the caller correlates to an external session (hook adapter, R15).
+        self.session_id = session_id or uuid.uuid4().hex
+        if resume is None:
+            self._seq = 0
+            self._prev = GENESIS
+        else:
+            last_seq, last_line = resume
+            self._seq = last_seq + 1
+            self._prev = _line_digest(last_line, key)
+
+    def _write_event(self, fields: dict) -> None:
+        # Chain/identity keys are spread LAST so no caller-supplied field
+        # can ever shadow them (matters once M4 plugins emit events).
+        event = {
+            **fields,
+            "v": SCHEMA_VERSION,
+            "ts": datetime.now(UTC).isoformat(),
+            "seq": self._seq,
+            "prev": self._prev,
+            "session": self.session_id,
+        }
+        # default=str: a payload value that isn't JSON-native must not
+        # crash the trail (full mode records arbitrary tool args).
+        line = json.dumps(event, ensure_ascii=False, default=str)
+        self._stream.write(line + "\n")
+        self._stream.flush()
+        self._prev = _line_digest(line, self._key)
+        self._seq += 1
+
+    def _reseed_from_tail(self) -> None:
+        state = tail_state(self._path)
+        if state is None:
+            self._seq, self._prev = 0, GENESIS
+        else:
+            last_seq, last_line = state
+            self._seq = last_seq + 1
+            self._prev = _line_digest(last_line, self._key)
+
+    def _emit(self, fields: dict, *, only_if: Callable[[], bool] | None = None) -> None:
+        # only_if (used by ensure_session_start) is evaluated under the write
+        # lock — and, in file-aware mode, under the flock and AFTER re-seed — so
+        # a check-then-write stays atomic against concurrent hook processes.
+        with self._lock:
+            if self._path is None:
+                if only_if is not None and not only_if():
+                    return
+                self._write_event(fields)
+                return
+            import fcntl  # POSIX-only; deferred so import of this module isn't
+
+            fd = self._stream.fileno()
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                if os.fstat(fd).st_size != self._offset:
+                    # Another writer appended (or this is our first write):
+                    # cached seq/prev are stale — re-seed from the tail (R8).
+                    self._reseed_from_tail()
+                if only_if is not None and not only_if():
+                    return
+                self._write_event(fields)
+                self._offset = os.fstat(fd).st_size
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+    def session_start(self, *, gateway_version: str, config_digest: str) -> None:
+        """Open a session in the trail (R9): which gateway, under WHICH config
+        — recorded as a digest so env-block secrets never reach the log."""
+        self._emit(
+            {
+                "event": "session-start",
+                "gateway_version": gateway_version,
+                "config_digest": config_digest,
+            }
+        )
+
+    def _session_started(self) -> bool:
+        """True if this session id already has a session-start in the log.
+
+        File-aware mode only; called under the write lock+flock so concurrent
+        hook processes serialize on the check and exactly one wins the write."""
+        if self._path is None:
+            return False
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        for line in _split_lines(text):
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue  # verify_chain is the integrity backstop, not this scan
+            if (
+                isinstance(event, dict)
+                and event.get("event") == "session-start"
+                and event.get("session") == self.session_id
+            ):
+                return True
+        return False
+
+    def ensure_session_start(self, *, gateway_version: str, config_digest: str) -> None:
+        """Emit session-start once per session id (R15 hook path).
+
+        The gateway generates a fresh session id per run and calls
+        session_start() directly. The hook adapter instead runs as N short-lived
+        processes that share one client session id and one log (backlog D3:
+        Bash/Read/Write traffic recorded no config_digest at all). Idempotent:
+        writes only if this session has no session-start yet — the check runs
+        inside the same flock as the write, so parallel hooks emit exactly one."""
+        self._emit(
+            {
+                "event": "session-start",
+                "gateway_version": gateway_version,
+                "config_digest": config_digest,
+            },
+            only_if=lambda: not self._session_started(),
+        )
+
+    @property
+    def records_content(self) -> bool:
+        """True in full mode (R10) — callers may emit clean-pass events too."""
+        return self._record == "full"
+
+    def decision(
+        self,
+        *,
+        path: str,
+        server: str,
+        tool: str,
+        decision: str,
+        reason_id: str | None,
+        call_id: str | None = None,
+        args: dict | None = None,
+        content: str | None = None,
+        observed: str | None = None,
+    ) -> None:
+        if observed is not None:
+            # Enum-like value at the trail's only writer: a typo must raise,
+            # never land in the tamper-evident log (lessons.md). And an observed
+            # event was forwarded by definition — `decision` records that.
+            if observed not in OBSERVED_OUTCOMES:
+                raise ValueError(
+                    f"unknown observed outcome {observed!r}; expected one of {OBSERVED_OUTCOMES}"
+                )
+            if decision != "allow":
+                raise ValueError(f"observed events must record decision 'allow', got {decision!r}")
+        fields: dict = {
+            "event": "decision",
+            "call_id": call_id,
+            "path": path,
+            "server": server,
+            "tool": tool,
+            "decision": decision,
+            "reason_id": reason_id,
+        }
+        if observed is not None:
+            fields["observed"] = observed
+        # R10: payloads land in the trail only in full mode and only for
+        # post-enforcement content — enforced HERE, not just at call sites,
+        # so no caller can record blocked traffic by accident. R16: an
+        # observed event's payload is exactly the unblocked/unredacted value
+        # enforce mode would have stopped, so it is never recorded either.
+        if self._record == "full" and decision == "allow" and observed is None:
+            if args is not None:
+                fields["args"] = args
+            if content is not None:
+                fields["content"] = content
+        self._emit(fields)

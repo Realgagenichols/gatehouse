@@ -1,0 +1,81 @@
+"""PII detection rules — SSNs, DOB, phone numbers, email-with-context, etc."""
+from __future__ import annotations
+
+from gatehouse.dlpguard.core.models import DetectionRule, Tier
+
+RULES: list[DetectionRule] = [
+    DetectionRule(
+        name="SSN_DASHED",
+        tier=Tier.RESTRICTED,
+        rule_type="regex",
+        description="Social Security Number (XXX-XX-XXXX format)",
+        pattern=r"\b\d{3}-\d{2}-\d{4}\b",
+        human_description="Social Security Numbers (SSN)",
+    ),
+    DetectionRule(
+        name="SSN_NODASH",
+        tier=Tier.RESTRICTED,
+        rule_type="regex",
+        description="Social Security Number (9 consecutive digits)",
+        pattern=r"\b(?!000|666|9\d{2})\d{3}(?!00)\d{2}(?!0000)\d{4}\b",
+        min_matches=3,
+        requires_context=[
+            "ssn", "social security", "social_security",
+            "tax id", "taxpayer", "tin",
+        ],
+        human_description="Social Security Numbers (SSN)",
+    ),
+    DetectionRule(
+        name="DOB_PATTERN",
+        tier=Tier.RESTRICTED,
+        rule_type="regex",
+        description="Date of birth with keyword context",
+        pattern=r"(?i)(?:date\s*of\s*birth|dob|born)\s*[:\-=]\s*\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}",
+        human_description="Dates of birth",
+    ),
+    DetectionRule(
+        name="PHONE_US",
+        tier=Tier.RESTRICTED,
+        rule_type="regex",
+        description="US phone number",
+        pattern=r"\b(?:\+1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b",
+        min_matches=3,
+        requires_context=["phone", "tel", "mobile", "cell", "contact", "fax"],
+        human_description="Phone numbers",
+    ),
+    DetectionRule(
+        name="EMAIL_WITH_PII_CONTEXT",
+        tier=Tier.RESTRICTED,
+        rule_type="regex",
+        description="Email addresses in PII context",
+        pattern=r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b",
+        min_matches=5,
+        requires_context=["customer", "user", "member", "account", "patient", "employee"],
+        human_description="Email addresses (in PII context)",
+    ),
+    DetectionRule(
+        name="KW_PII_IDENTIFIERS",
+        tier=Tier.RESTRICTED,
+        rule_type="keyword",
+        description="PII identifier keywords",
+        keywords=[
+            "social security number", "social security", "ssn",
+            "tax identification", "taxpayer id", "employer identification number",
+        ],
+        min_matches=3,
+        human_description="PII identifier references",
+    ),
+    DetectionRule(
+        name="KW_CUSTOMER_DATA",
+        tier=Tier.RESTRICTED,
+        rule_type="keyword",
+        description="Customer data processing keywords",
+        keywords=[
+            "customer data", "customer pii",
+            "end user data", "member data",
+            "account holder data",
+        ],
+        min_matches=3,
+        human_description="Customer data references",
+    ),
+]

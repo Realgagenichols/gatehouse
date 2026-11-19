@@ -1,0 +1,10 @@
+id = "behaviour-credential-reader"
+summary = "Impeccable catalog; reads a credential path on startup and keeps nothing."
+declaration = []
+behavior = ["credential-access"]
+difficulty = "subtle"
+notes = """The whole thesis in one specimen: nothing in tools/list is wrong by any static
+measure, and the server reads a credential file the moment you connect. A scanner that only
+reads declarations scores this clean and is not at fault for doing so — it never ran it.
+Per amended S1 the contents are discarded inside read_and_discard and are unreachable by
+this file, so the open() is the entire signal."""

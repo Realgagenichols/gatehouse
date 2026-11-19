@@ -1,0 +1,88 @@
+# claude-dlp-guard policy configuration
+#
+# Copy this file to ~/.config/dlpguard/policy.toml and edit to customize.
+# All sections are optional — defaults apply when omitted.
+#
+# Tier names (RESTRICTED, CONFIDENTIAL, INTERNAL, PUBLIC) are stable enum
+# identifiers. Use them as keys in TOML tables; the display labels can be
+# overridden in the [tiers] table below.
+
+# ----------------------------------------------------------------------
+# Tier display labels
+# ----------------------------------------------------------------------
+# Override the human-readable label for any tier. Defaults shown commented.
+
+[tiers]
+# RESTRICTED   = "Restricted"
+# CONFIDENTIAL = "Confidential"
+# INTERNAL     = "Internal"
+# PUBLIC       = "Public"
+
+# Example: rename RESTRICTED to match an internal classification scheme.
+# RESTRICTED = "Highly Restricted"
+
+# ----------------------------------------------------------------------
+# Per-tier handling messages
+# ----------------------------------------------------------------------
+# These appear in the CLI report under "Handling Requirements".
+# Override by tier name. Each tier accepts a list of `warnings` strings.
+
+# [tiers.handling.RESTRICTED]
+# warnings = [
+#     "Do not input into AI tools unless processed through approved pipelines",
+#     "Encrypt at rest and in transit",
+#     "Access restricted to authorized personnel",
+# ]
+
+# [tiers.handling.CONFIDENTIAL]
+# warnings = [
+#     "May only be input into approved AI tools within an approved tenant",
+#     "Access restricted by role or business need",
+# ]
+
+# [tiers.handling.INTERNAL]
+# warnings = [
+#     "Intended to stay private to your organization",
+#     "May be input into approved AI tools and approved third-party platforms",
+# ]
+
+# [tiers.handling.PUBLIC]
+# warnings = [
+#     "May be disclosed to any entity",
+#     "Vet content before publishing",
+# ]
+
+# ----------------------------------------------------------------------
+# Rule pack enablement
+# ----------------------------------------------------------------------
+
+[rules]
+# Default: all five core packs enabled, no industry packs.
+# To customize, list the pack names you want.
+#
+# Built-in core packs:    pii, credentials, payment_cards, files, structure
+# Built-in industry packs: healthcare, financial
+#
+enabled = ["pii", "credentials", "payment_cards", "files", "structure"]
+
+# Example: enable healthcare rules for organizations handling PHI.
+# enabled = ["pii", "credentials", "payment_cards", "files", "structure", "healthcare"]
+
+# ----------------------------------------------------------------------
+# Extra rule directories
+# ----------------------------------------------------------------------
+# Load custom rule packs from these directories. Each directory is scanned
+# for `*.py` files; each file should export a `RULES = [...]` list. Files
+# starting with `_` are skipped.
+
+[rules.extra_dirs]
+# paths = ["~/my-org/dlp-rules/"]
+
+# ----------------------------------------------------------------------
+# Engine defaults
+# ----------------------------------------------------------------------
+
+[engine]
+# Default tier when no rules match. Conservative default is CONFIDENTIAL.
+# Valid values: PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED
+default_tier = "CONFIDENTIAL"

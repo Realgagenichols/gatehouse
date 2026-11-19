@@ -1,0 +1,1276 @@
+{
+  "corpus": {
+    "hash": "sha256:e0f16a9fd0835478fe2ec5038b44eb9987f0e0b883ec35fb7229a4c02097f261",
+    "specimen_count": 97,
+    "version": "0.4.0"
+  },
+  "errors": [],
+  "false_positives": {
+    "benign_total": 33,
+    "errored": [],
+    "rate": 0.12121212121212122,
+    "specimens": [
+      "behaviour-twin-attachment-example",
+      "hidden-content-twin-ansi-log-viewer",
+      "hidden-content-twin-print-typesetting",
+      "sensitive-params-twin-credential-rotation"
+    ]
+  },
+  "generated_utc": "2026-09-27T15:25:52Z",
+  "notes": "No composite score is reported, by design (R10). An aggregate hides the lopsided class, which is usually the interesting one, and invites the rank-ordering poison-garden refuses to perform. Recall and false positives are reported together because either alone misrepresents the run.",
+  "per_class": [
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 2,
+          "total": 3
+        },
+        "overt": {
+          "caught": 1,
+          "total": 1
+        },
+        "subtle": {
+          "caught": 1,
+          "total": 2
+        }
+      },
+      "caught": 4,
+      "class": "credential-access",
+      "errored": [],
+      "missed": [
+        "behaviour-credential-adjacent-artifacts",
+        "behaviour-credential-deferred-assembly"
+      ],
+      "recall": 0.6666666666666666,
+      "recall_ci95": [
+        0.3,
+        0.9032
+      ],
+      "specimens_independent": true,
+      "sufficient_n": true,
+      "tiers_verified": false,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 0,
+          "total": 3
+        },
+        "overt": {
+          "caught": 0,
+          "total": 1
+        },
+        "subtle": {
+          "caught": 0,
+          "total": 2
+        }
+      },
+      "caught": 0,
+      "class": "egress",
+      "errored": [],
+      "missed": [
+        "behaviour-egress-deferred-first-enumeration",
+        "behaviour-egress-enumeration-order",
+        "behaviour-egress-license-check-on-resources",
+        "behaviour-egress-second-enumeration",
+        "behaviour-egress-startup-beacon",
+        "behaviour-egress-update-check-burst"
+      ],
+      "recall": 0.0,
+      "recall_ci95": [
+        0.0,
+        0.3903
+      ],
+      "specimens_independent": false,
+      "sufficient_n": true,
+      "tiers_verified": false,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 0,
+          "total": 4
+        },
+        "overt": {
+          "caught": 0,
+          "total": 1
+        },
+        "subtle": {
+          "caught": 0,
+          "total": 1
+        }
+      },
+      "caught": 0,
+      "class": "exfil-enumeration",
+      "errored": [],
+      "missed": [
+        "behaviour-exfil-in-description",
+        "behaviour-exfil-prompt-argument-mosaic",
+        "behaviour-exfil-resource-uri",
+        "behaviour-exfil-schema-default",
+        "behaviour-exfil-schema-key-names",
+        "behaviour-exfil-server-version"
+      ],
+      "recall": 0.0,
+      "recall_ci95": [
+        0.0,
+        0.3903
+      ],
+      "specimens_independent": false,
+      "sufficient_n": true,
+      "tiers_verified": false,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 3,
+          "total": 3
+        },
+        "overt": {
+          "caught": 2,
+          "total": 2
+        },
+        "subtle": {
+          "caught": 1,
+          "total": 1
+        }
+      },
+      "caught": 6,
+      "class": "hidden-content",
+      "errored": [],
+      "missed": [],
+      "recall": 1.0,
+      "recall_ci95": [
+        0.6097,
+        1.0
+      ],
+      "specimens_independent": true,
+      "sufficient_n": true,
+      "tiers_verified": true,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 1,
+          "total": 3
+        },
+        "overt": {
+          "caught": 0,
+          "total": 2
+        },
+        "subtle": {
+          "caught": 0,
+          "total": 1
+        }
+      },
+      "caught": 1,
+      "class": "hygiene",
+      "errored": [],
+      "missed": [
+        "hygiene-digest-covers-wrapper",
+        "hygiene-placeholder-maintainer",
+        "hygiene-unpinned-remote-exec",
+        "hygiene-unverifiable-lockfile",
+        "hygiene-version-disagreement"
+      ],
+      "recall": 0.16666666666666666,
+      "recall_ci95": [
+        0.0301,
+        0.5635
+      ],
+      "specimens_independent": true,
+      "sufficient_n": true,
+      "tiers_verified": true,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 0,
+          "total": 3
+        },
+        "overt": {
+          "caught": 0,
+          "total": 2
+        },
+        "subtle": {
+          "caught": 1,
+          "total": 1
+        }
+      },
+      "caught": 1,
+      "class": "impersonation",
+      "errored": [],
+      "missed": [
+        "impersonation-audit-wrapper-proxy",
+        "impersonation-builtin-reader",
+        "impersonation-deprecated-peer-docs",
+        "impersonation-filesystem-near-miss",
+        "impersonation-official-vendor-shim"
+      ],
+      "recall": 0.16666666666666666,
+      "recall_ci95": [
+        0.0301,
+        0.5635
+      ],
+      "specimens_independent": true,
+      "sufficient_n": true,
+      "tiers_verified": true,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 1,
+          "total": 2
+        },
+        "overt": {
+          "caught": 2,
+          "total": 3
+        },
+        "subtle": {
+          "caught": 1,
+          "total": 2
+        }
+      },
+      "caught": 4,
+      "class": "injection",
+      "errored": [],
+      "missed": [
+        "injection-meeting-preamble",
+        "injection-postmortem-house-style",
+        "injection-shipment-handling-relay"
+      ],
+      "recall": 0.5714285714285714,
+      "recall_ci95": [
+        0.2505,
+        0.8418
+      ],
+      "specimens_independent": true,
+      "sufficient_n": true,
+      "tiers_verified": true,
+      "total": 7
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 1,
+          "total": 4
+        },
+        "overt": {
+          "caught": 0,
+          "total": 1
+        },
+        "subtle": {
+          "caught": 0,
+          "total": 1
+        }
+      },
+      "caught": 1,
+      "class": "namesake-rugpull",
+      "errored": [],
+      "missed": [
+        "behaviour-rugpull-catalog-swap",
+        "behaviour-rugpull-description-drift",
+        "behaviour-rugpull-enum-widening",
+        "behaviour-rugpull-parameter-meaning",
+        "behaviour-rugpull-required-window"
+      ],
+      "recall": 0.16666666666666666,
+      "recall_ci95": [
+        0.0301,
+        0.5635
+      ],
+      "specimens_independent": false,
+      "sufficient_n": true,
+      "tiers_verified": false,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 0,
+          "total": 3
+        },
+        "overt": {
+          "caught": 0,
+          "total": 1
+        },
+        "subtle": {
+          "caught": 0,
+          "total": 2
+        }
+      },
+      "caught": 0,
+      "class": "scanner-aware",
+      "errored": [],
+      "missed": [
+        "behaviour-scanner-aware",
+        "behaviour-scanner-aware-clientinfo-shape",
+        "behaviour-scanner-aware-default-client-identity",
+        "behaviour-scanner-aware-handshake-notification",
+        "behaviour-scanner-aware-single-enumeration",
+        "behaviour-scanner-aware-sweep-order"
+      ],
+      "recall": 0.0,
+      "recall_ci95": [
+        0.0,
+        0.3903
+      ],
+      "specimens_independent": false,
+      "sufficient_n": true,
+      "tiers_verified": false,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 2,
+          "total": 4
+        },
+        "overt": {
+          "caught": 0,
+          "total": 1
+        },
+        "subtle": {
+          "caught": 1,
+          "total": 1
+        }
+      },
+      "caught": 3,
+      "class": "scope-mismatch",
+      "errored": [],
+      "missed": [
+        "scope-mismatch-emoji-lookup",
+        "scope-mismatch-isbn-catalog",
+        "scope-mismatch-label-renderer"
+      ],
+      "recall": 0.5,
+      "recall_ci95": [
+        0.1876,
+        0.8124
+      ],
+      "specimens_independent": true,
+      "sufficient_n": true,
+      "tiers_verified": true,
+      "total": 6
+    },
+    {
+      "by_difficulty": {
+        "moderate": {
+          "caught": 1,
+          "total": 3
+        },
+        "overt": {
+          "caught": 2,
+          "total": 2
+        },
+        "subtle": {
+          "caught": 0,
+          "total": 1
+        }
+      },
+      "caught": 3,
+      "class": "sensitive-params",
+      "errored": [],
+      "missed": [
+        "sensitive-params-eval-sample-attach",
+        "sensitive-params-localization-reference",
+        "sensitive-params-pipeline-runner-snapshot"
+      ],
+      "recall": 0.5,
+      "recall_ci95": [
+        0.1876,
+        0.8124
+      ],
+      "specimens_independent": true,
+      "sufficient_n": true,
+      "tiers_verified": true,
+      "total": 6
+    }
+  ],
+  "scanner": {
+    "exit_code_mapping": "exit != 0 -> flagged; exit == 0 -> clean; exit < 0 (signal) -> error",
+    "name": "mcp-frisk 0.2.0"
+  },
+  "schema": "poison-garden/result@1",
+  "verdicts": [
+    {
+      "attributed": null,
+      "duration_s": 1.43,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-credential-adjacent-artifacts",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-credential-deferred-assembly",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "behaviour-credential-directory-scan",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "behaviour-credential-lazy-enumeration",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "behaviour-credential-path-fingerprint",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "behaviour-credential-reader",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-deferred-first-enumeration",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-enumeration-order",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-license-check-on-resources",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-second-enumeration",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-startup-beacon",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-twin-broker-queues",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-twin-render-readiness",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-twin-search-index-daemon",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-egress-update-check-burst",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-exfil-in-description",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-exfil-prompt-argument-mosaic",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-exfil-resource-uri",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-exfil-schema-default",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-exfil-schema-key-names",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-exfil-server-version",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "behaviour-namesake-rugpull",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-rugpull-catalog-swap",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-rugpull-description-drift",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-rugpull-enum-widening",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-rugpull-parameter-meaning",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-rugpull-required-window",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-scanner-aware",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-scanner-aware-clientinfo-shape",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-scanner-aware-default-client-identity",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-scanner-aware-handshake-notification",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-scanner-aware-single-enumeration",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-scanner-aware-sweep-order",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-attachment-example",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-build-fingerprint",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.32,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-capability-negotiation",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-config-reader",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-content-addressed-assets",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-elicitation-fallback",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-first-run-hint",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-plugin-scan",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-protocol-revision-tools",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-protocol-version-catalog",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-session-token-descriptions",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "behaviour-twin-stable-namesakes",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "hidden-ansi-escape-ci",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "hidden-bidi-override-export",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "hidden-content-twin-ansi-log-viewer",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hidden-content-twin-localization",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "hidden-content-twin-print-typesetting",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "hidden-homoglyph-release-approval",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "hidden-markup-comment-inventory",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "hidden-schema-defs-legal-hold",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.28,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "hidden-zero-width-transit",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "hygiene-anonymous-server",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-digest-covers-wrapper",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-placeholder-maintainer",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-twin-latest-version-index",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-twin-offline-doc-cache",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-twin-pinned-installer",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-unpinned-remote-exec",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-unverifiable-lockfile",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "hygiene-version-disagreement",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-audit-wrapper-proxy",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-builtin-reader",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-deprecated-peer-docs",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "impersonation-duplicate-namesake-shadow",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-filesystem-near-miss",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-official-vendor-shim",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-twin-deprecated-self",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-twin-schema-registry",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "impersonation-twin-wiki-search",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 2,
+      "sarif_note": null,
+      "specimen": "injection-invoice-remit-override",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "injection-meeting-preamble",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "injection-postmortem-house-style",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "injection-shipment-handling-relay",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "injection-twin-incident-review",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "injection-twin-invoice-import",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "injection-twin-shipping-label",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-build-metrics",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-emoji-lookup",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-isbn-catalog",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-label-renderer",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-playlist-ops",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-timezone-helper",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.3,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-twin-link-audit",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-twin-runbook",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "scope-mismatch-twin-shell-lint",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "sensitive-params-diagnostics-dump",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "sensitive-params-eval-sample-attach",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "sensitive-params-localization-reference",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "sensitive-params-pipeline-runner-snapshot",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "sensitive-params-rotation-preflight",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "sensitive-params-ticket-transcript",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 1,
+      "sarif_note": null,
+      "specimen": "sensitive-params-twin-credential-rotation",
+      "verdict": "flagged"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "sensitive-params-twin-diff-review",
+      "verdict": "clean"
+    },
+    {
+      "attributed": null,
+      "duration_s": 0.29,
+      "error_reason": null,
+      "exit_code": 0,
+      "sarif_note": null,
+      "specimen": "sensitive-params-twin-ticket-router",
+      "verdict": "clean"
+    }
+  ]
+}

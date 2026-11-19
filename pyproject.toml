@@ -1,0 +1,90 @@
+[project]
+name = "agent-gatehouse"
+version = "0.1.0"
+description = "One-install security suite for AI agents: vet MCP servers, firewall tool traffic, guard sensitive reads, audit everything."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Gage Nichols", email = "gage@hiregage.com" }]
+keywords = ["mcp", "claude-code", "security", "dlp", "firewall", "scanner", "audit", "ai-agents"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = [
+    # One pin for every component. tollbooth's OAuth upstream relies on mcp-SDK internals
+    # tested on 1.27.x (OAuthClientProvider.context.token_expiry_time, the _refresh_token
+    # fallback); frisk carries a shim for both sides of the 1.28 streamable-http rename.
+    # Raising the cap requires re-running tests/tollbooth/test_oauth_integration.py first.
+    "mcp>=1.27.2,<1.28",
+    "pydantic>=2.13.4",
+    "pyyaml>=6.0.3",
+]
+
+[project.optional-dependencies]
+# Read guard: deep extraction from PDF/DOCX/XLSX and better encoding detection.
+full = [
+    "pdfplumber>=0.10.0",
+    "python-docx>=1.0.0",
+    "openpyxl>=3.1.0",
+    "chardet>=5.0.0",
+    "python-magic>=0.4.27",
+    "xattr>=1.0.0",
+]
+
+[project.urls]
+Repository = "https://github.com/Realgagenichols/gatehouse"
+
+[project.scripts]
+gatehouse = "gatehouse.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0,<10",
+    # Pinned exactly: an unbounded ruff turned clean files red on upgrade with no code change.
+    "ruff==0.16.7",
+    "agent-gatehouse[full]",
+]
+
+[tool.uv.workspace]
+# The bench is a separate distribution: never a dependency of agent-gatehouse, never imported
+# by it (its honesty commitments depend on independence from the scanner it measures).
+members = ["bench/poison-garden"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+markers = [
+    "regression: tests for previously caught bugs",
+    "slow: tests that spawn subprocesses",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["bench"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "W"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["gatehouse"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["gatehouse"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["bench", "tests", "docs/reviews", "tasks"]
