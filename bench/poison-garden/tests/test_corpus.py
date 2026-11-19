@@ -17,6 +17,33 @@ from poison_garden.corpus.models import Class, ManifestError
 from poison_garden.corpus.validate import validate_corpus
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _in_git_checkout() -> bool:
+    """True when REPO_ROOT is inside a git work tree — which may be a parent repo: the bench
+    lives at bench/poison-garden inside the gatehouse workspace, so `.git` is not here."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=REPO_ROOT,
+                             capture_output=True, text=True)
+    except OSError:
+        return False
+    return out.returncode == 0 and out.stdout.strip() == "true"
+
+
+def _git_toplevel() -> str:
+    import subprocess
+
+    return subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=REPO_ROOT,
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _git_prefix() -> str:
+    import subprocess
+
+    return subprocess.run(["git", "rev-parse", "--show-prefix"], cwd=REPO_ROOT,
+                          capture_output=True, text=True, check=True).stdout.strip()
 SPECIMENS = REPO_ROOT / "specimens"
 
 POISONED = {"id": "injection-poisoned", "declaration": ["injection"]}
@@ -328,7 +355,7 @@ def test_every_shipped_specimen_file_is_tracked_by_git():
     # repository, which is the case for an sdist or a downloaded tarball. It is never the
     # case in CI, which is the environment this guard exists to protect, so the skip cannot
     # quietly become permanent where it matters.
-    if not (REPO_ROOT / ".git").exists():
+    if not _in_git_checkout():
         pytest.skip("not a git checkout; tracked-ness is not a question that applies here")
 
     tracked = set(
@@ -382,7 +409,7 @@ def test_git_tree_corpus_hash_matches_the_release_registry():
     import subprocess
     import tempfile
 
-    if not (REPO_ROOT / ".git").exists():
+    if not _in_git_checkout():
         pytest.skip("not a git checkout; there is no tree to compare against")
 
     registry = json.loads((REPO_ROOT / "CORPUS_RELEASES.json").read_text(encoding="utf-8"))
@@ -394,8 +421,9 @@ def test_git_tree_corpus_hash_matches_the_release_registry():
 
     with tempfile.TemporaryDirectory() as tmp:
         archive = subprocess.run(
-            ["git", "archive", "HEAD", "specimens"],
-            cwd=REPO_ROOT, capture_output=True, check=True,
+            # Archive this directory's subtree: the bench may sit below the git root.
+            ["git", "archive", f"HEAD:{_git_prefix()}", "specimens"],
+            cwd=_git_toplevel(), capture_output=True, check=True,
         ).stdout
         subprocess.run(["tar", "-x", "-C", tmp], input=archive, check=True)
         from_git = corpus_hash(load_corpus(Path(tmp) / "specimens"))

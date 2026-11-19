@@ -21,6 +21,19 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+
+def _in_git_checkout() -> bool:
+    """True when REPO_ROOT is inside a git work tree — which may be a parent repo: the bench
+    lives at bench/poison-garden inside the gatehouse workspace, so `.git` is not here."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=REPO_ROOT,
+                             capture_output=True, text=True)
+    except OSError:
+        return False
+    return out.returncode == 0 and out.stdout.strip() == "true"
+
 NETWORK_MODULES = frozenset(
     {"socket", "ssl", "urllib", "http", "requests", "httpx", "aiohttp", "ftplib", "smtplib"}
 )
@@ -311,7 +324,7 @@ def test_linked_documents_are_tracked_and_present():
     import re
     import subprocess
 
-    if not (REPO_ROOT / ".git").exists():
+    if not _in_git_checkout():
         pytest.skip("not a git checkout; tracked-ness is not a question that applies here")
 
     tracked = set(
