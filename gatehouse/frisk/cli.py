@@ -288,6 +288,10 @@ def _target_args_for(args: argparse.Namespace, server: ConfiguredServer) -> argp
     per.declared_env = dict(server.env)
     per.server_name = server.name
     per.config = None
+    # One bearer token is ONE server's credential. A config declares many servers, any of
+    # which may be the malicious one under test, so the shared --auth-env token is never
+    # forwarded here — it would hand server A's credential to server B.
+    per.auth_env = None
     return per
 
 
@@ -304,6 +308,13 @@ def _scan_config(args: argparse.Namespace) -> int:
     except OSError as exc:
         raise UsageError(f"cannot read config {args.config}: {type(exc).__name__}") from None
     servers = parse_client_config(text)
+    if args.auth_env and os.environ.get(args.auth_env) and any(x.is_remote for x in servers):
+        _warn(
+            args,
+            f"{args.auth_env} is set but is not sent in --config mode: one token belongs to one "
+            "server, and every server in the config would receive it. Remote servers are "
+            "scanned unauthenticated; scan one with `gatehouse scan <url>` to use the token.",
+        )
     # What goes INTO the document, which may be uploaded — never the raw path the user typed.
     published_path, in_workspace = sarif_config_path(args.config, os.getcwd())
     if args.format == "sarif" and not in_workspace:

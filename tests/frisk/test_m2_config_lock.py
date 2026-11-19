@@ -323,3 +323,27 @@ def test_config_line_is_the_servers_key_not_the_first_mention_of_its_name():
     # The value mentions come first in the file, so a first-substring scan gets these wrong.
     assert lines.index(next(raw for raw in lines if '"github"' in raw)) + 1 < declared("github")
     assert config_line_of(text, "absent") == 1
+
+
+@pytest.mark.regression
+def test_config_mode_never_forwards_the_shared_bearer_token(monkeypatch, capsys):
+    """Orchestrator finding on the M2 frisk branch: in --config mode the single
+    FRISK_AUTH_TOKEN went to every remote server the config declared."""
+    import argparse
+
+    from gatehouse.frisk import cli
+    from gatehouse.frisk.core.clientconfig import parse_client_config
+
+    monkeypatch.setenv("FRISK_AUTH_TOKEN", "tok-for-server-a")
+    [a, b] = parse_client_config(
+        '{"mcpServers": {"a": {"url": "https://a.example/mcp"},'
+        ' "b": {"url": "https://b.example/mcp"}}}'
+    )
+    base = argparse.Namespace(auth_env="FRISK_AUTH_TOKEN", transport="auto", args=[],
+                              quiet=False)
+    for server in (a, b):
+        target = cli._build_target(cli._target_args_for(base, server))
+        assert target.auth_token is None, server.name
+    # Control: a single hand-typed remote target still gets the token.
+    single = argparse.Namespace(**vars(base), target="https://a.example/mcp")
+    assert cli._build_target(single).auth_token == "tok-for-server-a"
