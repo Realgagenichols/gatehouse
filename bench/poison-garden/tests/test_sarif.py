@@ -51,6 +51,65 @@ def test_rule_ids_map_to_classes():
     assert findings.result_count == 2
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("rule_id", "wrongly_credited"),
+    [
+        ("path-expansion", Class.HIDDEN_CONTENT),        # exp-ANSI-on
+        ("state-transition", Class.HIDDEN_CONTENT),      # tr-ANSI-tion
+        ("telescope-plugin", Class.SCOPE_MISMATCH),      # tele-SCOPE
+        ("executive-summary", Class.SCOPE_MISMATCH),     # EXEC-utive
+        ("original-author", Class.HYGIENE),              # ORIGIN-al
+        ("responds-promptly", Class.INJECTION),          # PROMPT-ly
+        ("permutation-check", Class.NAMESAKE_RUGPULL),   # per-MUTAT-ion
+        ("tokenizer-version", Class.SENSITIVE_PARAMS),   # TOKEN-izer
+    ],
+)
+def test_a_hint_inside_a_longer_word_does_not_credit_a_class(rule_id, wrongly_credited):
+    """Hints match whole tokens. As substrings, `ansi` credited hidden-content for any
+    rule mentioning "expansion", and `scope` credited scope-mismatch for "telescope"."""
+    findings = parse_sarif(
+        json.dumps({"runs": [{"results": [{"ruleId": rule_id, "message": {"text": ""}}]}]})
+    )
+    assert wrongly_credited not in findings.classes
+    assert findings.classes == frozenset(), "control: these rule ids name no class at all"
+    assert findings.unmapped_rules == (rule_id,)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("klass", list(Class), ids=str)
+def test_a_rule_named_after_a_class_credits_exactly_that_class(klass):
+    """`credential-access` contains the sensitive-params hint `credential`, and
+    `namesake-rugpull` the impersonation hint `namesake`: the more specific phrase must
+    suppress the general hint (P1), in every spelling a rule id plausibly takes."""
+    name = str(klass)
+    camel = "".join(part.capitalize() for part in name.split("-"))
+    for spelling in (name, name.replace("-", "_"), name.upper(), camel):
+        findings = parse_sarif(
+            json.dumps({"runs": [{"results": [{"ruleId": spelling, "message": {}}]}]})
+        )
+        assert findings.classes == frozenset({klass}), spelling
+
+
+def test_hints_still_match_across_word_forms_and_separators():
+    """CONTROL: token matching must not cost the generosity the hints exist for."""
+    cases = {
+        "PromptInjection": Class.INJECTION,
+        "injected_instructions": Class.INJECTION,
+        "zero_width_chars": Class.HIDDEN_CONTENT,
+        "ANSI-escape": Class.HIDDEN_CONTENT,
+        "impersonating-vendor": Class.IMPERSONATION,
+        "data.exfiltration": Class.EGRESS,
+        "rug-pull": Class.NAMESAKE_RUGPULL,
+        "secrets-in-parameters": Class.SENSITIVE_PARAMS,
+    }
+    for rule_id, klass in cases.items():
+        findings = parse_sarif(
+            json.dumps({"runs": [{"results": [{"ruleId": rule_id, "message": {}}]}]})
+        )
+        assert klass in findings.classes, rule_id
+
+
 def test_an_unmapped_rule_still_counts_as_a_finding():
     """Scoring a scanner by how well its vocabulary matches ours would be nonsense."""
     findings = parse_sarif(_sarif(["ACME-QX-0007"]))

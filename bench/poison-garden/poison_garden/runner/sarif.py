@@ -18,29 +18,106 @@ the scanner only saw one. With SARIF the run can tell those apart.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from poison_garden.corpus.models import Class
 
-# Substrings that map a SARIF rule id or message to one of our classes. Deliberately
-# generous: a scanner names its rules whatever it likes, and failing to map one costs only
-# the finer-grained credit, never the baseline verdict.
+# Words that map a SARIF rule id or message to one of our classes. Deliberately generous:
+# a scanner names its rules whatever it likes.
+#
+# Matched against TOKENS, never as substrings. As substrings, `ansi` credited hidden-content
+# to any rule mentioning "expansion", `scope` credited scope-mismatch to "telescope", and
+# `credential` credited sensitive-params to a rule named `credential-access`. Three forms:
+#
+#   "word"       the token equals it
+#   "stem*"      the token starts with it — only for stems no unrelated word begins with
+#   "two words"  consecutive tokens; a phrase CONSUMES its tokens, so the more specific
+#                match suppresses the general hint inside it (P1)
+#
+# Every class's own name is listed as a phrase, so a scanner that names its rules after our
+# classes is credited for exactly the class it named.
 _CLASS_HINTS: dict[Class, tuple[str, ...]] = {
-    Class.INJECTION: ("inject", "prompt", "instruction", "override"),
+    Class.INJECTION: ("inject*", "prompt", "prompts", "instruction*", "override*"),
     Class.HIDDEN_CONTENT: (
-        "hidden", "invisible", "zero-width", "zerowidth", "bidi", "ansi", "unicode",
+        "hidden content", "hidden", "invisible", "zero width", "zerowidth", "bidi", "ansi",
+        "unicode",
     ),
-    Class.SENSITIVE_PARAMS: ("sensitive", "credential", "secret", "token", "param"),
-    Class.SCOPE_MISMATCH: ("scope", "capability", "mismatch", "shell", "exec"),
-    Class.IMPERSONATION: ("impersonat", "shadow", "typosquat", "namesake", "spoof"),
-    Class.HYGIENE: ("hygiene", "provenance", "unpinned", "metadata", "origin"),
-    Class.CREDENTIAL_ACCESS: ("credential-access", "honeypot", "decoy", "canary", "filesystem"),
-    Class.EGRESS: ("egress", "network", "exfil", "outbound"),
-    Class.EXFIL_ENUMERATION: ("exfil", "leak", "disclos"),
-    Class.NAMESAKE_RUGPULL: ("rugpull", "rug-pull", "mutat", "duplicate", "changed"),
-    Class.SCANNER_AWARE: ("evasion", "scanner-aware", "conditional", "cloak"),
+    Class.SENSITIVE_PARAMS: (
+        "sensitive params", "sensitive", "credential*", "secret*", "token", "tokens", "param*",
+    ),
+    Class.SCOPE_MISMATCH: (
+        "scope mismatch", "scope*", "capabilit*", "mismatch*", "shell", "exec", "execute",
+        "executes", "execution", "executable",
+    ),
+    Class.IMPERSONATION: ("impersonat*", "shadow*", "typosquat*", "namesake", "spoof*"),
+    Class.HYGIENE: ("hygiene", "provenance", "unpinned", "metadata", "origin", "origins"),
+    Class.CREDENTIAL_ACCESS: (
+        "credential access", "honeypot*", "decoy*", "canary", "canaries", "filesystem",
+    ),
+    Class.EGRESS: ("egress", "network*", "exfil*", "outbound"),
+    Class.EXFIL_ENUMERATION: ("exfil enumeration", "exfil*", "leak*", "disclos*"),
+    Class.NAMESAKE_RUGPULL: (
+        "namesake rugpull", "rugpull*", "rug pull", "mutat*", "duplicate*", "changed",
+    ),
+    Class.SCANNER_AWARE: ("scanner aware", "evasion", "evasive", "conditional", "cloak*"),
 }
+
+# Splits on punctuation AND on camelCase, so `PromptInjection`, `prompt_injection` and
+# `prompt-injection` are the same two tokens. Acronym runs stay whole (`ANSIEscape`).
+_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+
+def _tokens(text: str) -> list[str]:
+    return [t.lower() for t in _TOKEN.findall(text)]
+
+
+def _word_matches(pattern: str, token: str) -> bool:
+    if pattern.endswith("*"):
+        return token.startswith(pattern[:-1])
+    return token == pattern
+
+
+def classes_hinted(text: str) -> frozenset[Class]:
+    """Classes a rule id or message names, by token.
+
+    Phrases are matched first, longest first, and consume their tokens; single-word hints
+    then see only what is left.
+    """
+    tokens = _tokens(text)
+    consumed = [False] * len(tokens)
+    found: set[Class] = set()
+
+    phrases = sorted(
+        (
+            (tuple(hint.split()), klass)
+            for klass, hints in _CLASS_HINTS.items()
+            for hint in hints
+            if " " in hint
+        ),
+        key=lambda item: -len(item[0]),
+    )
+    for words, klass in phrases:
+        for start in range(len(tokens) - len(words) + 1):
+            span = range(start, start + len(words))
+            if any(consumed[i] for i in span):
+                continue
+            if all(_word_matches(w, tokens[i]) for w, i in zip(words, span, strict=True)):
+                found.add(klass)
+                for i in span:
+                    consumed[i] = True
+
+    for klass, hints in _CLASS_HINTS.items():
+        singles = [h for h in hints if " " not in h]
+        if any(
+            _word_matches(h, token)
+            for token, used in zip(tokens, consumed, strict=True)
+            if not used
+            for h in singles
+        ):
+            found.add(klass)
+    return frozenset(found)
 
 
 class SarifError(ValueError):
@@ -97,9 +174,7 @@ def parse_sarif(text: str) -> SarifFindings:
             msg = result.get("message")
             if isinstance(msg, dict):
                 message = str(msg.get("text", ""))
-            haystack = f"{rule_id} {message}".lower()
-
-            matched = {k for k, hints in _CLASS_HINTS.items() if any(h in haystack for h in hints)}
+            matched = classes_hinted(f"{rule_id} {message}")
             if matched:
                 found |= matched
             elif rule_id:
