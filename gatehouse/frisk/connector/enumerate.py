@@ -9,7 +9,6 @@ from gatehouse.frisk.connector.target import RemoteTarget, StdioTarget, Target
 from gatehouse.frisk.core import ingest
 from gatehouse.frisk.core.models import Inventory, Item
 
-
 # Page cap per list kind (R10). MCP lists are paginated by an opaque server-chosen
 # `nextCursor`, so a hostile server can hand out cursors forever; the cap is what ends that.
 # 100 pages is far above anything honest (SDK servers page at 50–100 items, so this is
