@@ -424,7 +424,7 @@ class TestOutputShape:
         response = {"kind": "text", "file": {"body": f"key {AWS_KEY}", "lines": 3, "ok": True}}
         with caplog.at_level(logging.WARNING):
             out = run("post", config, post("Mystery", response))
-        assert self.updated(out) == {"kind": "", "file": {"body": "", "lines": 0, "ok": True}}
+        assert self.updated(out) == {"kind": "text", "file": {"body": "", "lines": 0, "ok": True}}
         context = out["hookSpecificOutput"]["additionalContext"]
         assert "blocked" in context and "Mystery" in context
         assert "output shape" in caplog.text and "Mystery" in caplog.text

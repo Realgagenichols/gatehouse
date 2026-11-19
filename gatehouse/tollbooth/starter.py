@@ -56,14 +56,16 @@ _RULES: tuple[tuple[str, str, str, str, str, str], ...] = (
         "curl-upload", "require-approval", "Bash", "command",
         # Loopback targets are excluded: posting a fixture to a local dev server
         # is everyday testing, and a noisy first report gets gatehouse removed.
-        # The exclusion is scoped to the curl command itself and only applies
-        # when that command names NO other host — "localhost" in a header, a
-        # path, or a neighbouring command does not silence the rule. `[^|;&]`
-        # spans newlines, so continuations and multi-line scripts are covered.
-        r"\bcurl\b(?=[^|;&]*(\s(-d|--data(-binary|-raw|-urlencode)?)\s*@|\s-F\s*\S*=@"
+        # The exclusion applies only when nothing after `curl` names another
+        # host by URL: "localhost" before the command, in a URL path, or beside
+        # a remote URL does not silence the rule, and `localhost:x@evil.com`
+        # is not loopback. (A remote host written WITHOUT a scheme next to a
+        # quoted "localhost" still slips through — a tripwire, not a boundary.)
+        # (?s): continuations and multi-line scripts are one command string.
+        r"(?is)\bcurl\b(?=.*(\s(-d|--data(-binary|-raw|-urlencode)?)\s*@|\s-F\s*\S*=@"
         r"|\s(-T|--upload-file)\s))"
-        r"((?=[^|;&]*https?://(?!(localhost|127\.0\.0\.1|\[::1\])([:/'\"\s]|$)))"
-        r"|(?![^|;&]*[\s'\"](https?://)?(localhost|127\.0\.0\.1|\[::1\])([:/'\"\s]|$)))",
+        r"((?=.*https?://(?!(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))"
+        r"|(?!.*[\s'\"](https?://)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))",
         "Uploading a local file with curl to a remote host (an exfiltration shape).",
     ),
 )

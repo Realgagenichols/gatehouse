@@ -22,6 +22,7 @@ silently ignores an `updatedToolOutput` that does not match it.
 
 import json
 import logging
+import re
 import shlex
 import sys
 import uuid
@@ -161,12 +162,18 @@ def handle_post(event: PostToolUseEvent, pipeline: Pipeline) -> dict | None:
     return _hook_output(kind="post", fields={"updatedToolOutput": verdict.tree})
 
 
+_ENUM_LIKE = re.compile(r"[A-Za-z][A-Za-z_-]{0,15}")
+
+
 def _blank(node: object) -> object:
-    """The same structure with every value emptied: strings to "", numbers to
-    0, booleans and null kept. A dict key that itself carries sensitive data
-    is dropped — it cannot be kept, and renaming it would change the shape."""
+    """The same structure with its content emptied: strings to "", numbers to
+    0, booleans and null kept. A short bare word (`"text"`, `"create"`) is
+    kept: it is how tools tag a variant, emptying it fails the client's schema
+    check — which would put the ORIGINAL output back — and letters alone, 16
+    at most, cannot carry a credential. A dict key that itself carries
+    sensitive data is dropped: renaming it would change the shape anyway."""
     if isinstance(node, str):
-        return ""
+        return node if _ENUM_LIKE.fullmatch(node) else ""
     if isinstance(node, bool) or node is None:
         return node
     if isinstance(node, int | float):

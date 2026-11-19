@@ -35,6 +35,27 @@ GENESIS = "genesis"
 # a log catches (ValueError, RecursionError) — JSONDecodeError is a ValueError.
 
 
+def _read_lines(path: Path) -> list[str | None]:
+    """Every line of a log, framed exactly as the writer's tail reader frames
+    it: split the BYTES on '\n', decode each line on its own. None marks a
+    line that is not UTF-8 — damage to report, not a reason to crash — and
+    nothing is translated (a '\r' stays in the line the chain hashes)."""
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
+    raw = data.split(b"\n")
+    if raw and raw[-1] == b"":
+        raw.pop()  # trailing newline, not an empty record
+    lines: list[str | None] = []
+    for chunk in raw:
+        try:
+            lines.append(chunk.decode("utf-8"))
+        except UnicodeDecodeError:
+            lines.append(None)
+    return lines
+
+
 def _split_lines(text: str) -> list[str]:
     """Frame events on '\\n' ONLY — the writer's framing. str.splitlines()
     also splits on U+2028/U+2029/U+0085, which json.dumps(ensure_ascii=False)
@@ -64,10 +85,14 @@ RECOVERY_EVENT = "chain-recovery"
 
 
 def _event_seq(line: str) -> int | None:
-    """The seq of a resumable event line, or None if the line is not one."""
+    """The seq of a resumable event line, or None if the line is not one.
+    The SAME test `verify_chain` applies to a line (an object with `seq` and
+    `prev`): a line the verifier would call damage must never be linked to."""
     try:
-        seq = json.loads(line)["seq"]
-    except (ValueError, RecursionError, KeyError, TypeError):
+        event = json.loads(line)
+        seq = event["seq"]
+        _ = event["prev"], event.get
+    except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
         return None
     # bool is an int subclass — a tampered `"seq": true` must not resume.
     return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
@@ -170,14 +195,9 @@ def verify_chain(path: str | Path, key: bytes | None = None) -> ChainHead:
     is returned in `ChainHead.recovered`.
     """
     path = Path(path)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
-
     prev = GENESIS
     expected_seq = 0
-    lines = _split_lines(text)
+    lines = _read_lines(path)
     events = 0
     recovered: list[Recovery] = []
     damaged: list[int] = []  # line numbers of a run not (yet) followed by a recovery
@@ -189,13 +209,14 @@ def verify_chain(path: str | Path, key: bytes | None = None) -> ChainHead:
 
     for lineno, line in enumerate(lines, start=1):
         try:
-            event = json.loads(line)
+            event = json.loads(line)  # a None (undecodable) line raises TypeError
             seq = event["seq"]
             claimed_prev = event["prev"]
             kind = event.get("event")
         except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
             damaged.append(lineno)
             continue
+        assert line is not None
         if damaged:
             if kind != RECOVERY_EVENT:
                 raise invalid(damaged[0])
@@ -235,13 +256,9 @@ def _read_events(path: str | Path) -> list[dict]:
     """Parse a JSONL audit log. Loud on malformed lines — line number only,
     never content (Pattern 11). Does NOT verify the chain; use verify_chain."""
     path = Path(path)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
     parsed: list[dict] = []
     damaged: int | None = None  # first unparseable line not yet followed by a recovery
-    for lineno, line in enumerate(_split_lines(text), start=1):
+    for lineno, line in enumerate(_read_lines(path), start=1):
         try:
             event = json.loads(line)
             if not isinstance(event, dict):
@@ -464,7 +481,14 @@ class AuditLogger:
         if tail.corrupt:
             self._write_event({"event": RECOVERY_EVENT, "skipped_lines": tail.corrupt})
 
-    def _emit(self, fields: dict, *, only_if: Callable[[], bool] | None = None) -> None:
+    def _emit(
+        self,
+        fields: dict,
+        *,
+        only_if: Callable[[], bool] | None = None,
+        then: Callable[[], None] | None = None,
+    ) -> None:
+        # `then` runs after the write, still under the flock (file-aware mode).
         # only_if (used by ensure_session_start) is evaluated under the write
         # lock — and, in file-aware mode, under the flock and AFTER re-seed — so
         # a check-then-write stays atomic against concurrent hook processes.
@@ -487,6 +511,8 @@ class AuditLogger:
                     return
                 self._write_event(fields)
                 self._offset = os.fstat(fd).st_size
+                if then is not None:
+                    then()
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
 
@@ -531,6 +557,11 @@ class AuditLogger:
         if self._path is None:
             return False
         marker = self._session_marker()
+        try:
+            if self._path.stat().st_size == 0:
+                return False  # a new (or archived-and-restarted) log: stale index
+        except OSError:
+            return False
         if marker.exists():
             return True
         try:
@@ -572,11 +603,11 @@ class AuditLogger:
                 "config_digest": config_digest,
             },
             only_if=lambda: not self._session_started(),
+            # After the write and before the lock is released: an index entry
+            # never exists for a session-start that did not reach the log, and
+            # the next process to take the lock always sees it.
+            then=self._mark_session_started if self._path is not None else None,
         )
-        if self._path is not None:
-            # After the write (or the scan that found it): an index entry must
-            # never exist for a session-start that did not reach the log.
-            self._mark_session_started()
 
     @property
     def records_content(self) -> bool:

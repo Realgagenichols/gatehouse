@@ -60,22 +60,31 @@ def luhn_check(number: str) -> bool:
 
 _PLACEHOLDER = re.compile(
     r"^(?:\$\{.*\}|<.*>|\{\{.*\}\}|\[redacted[^\]]*\]|change_?me|todo|placeholder|dummy"
-    r"|(?:redacted)+|your_.*|.*_here|(?:example_?(?:key)?)+|x{4,}|\*{4,}|•{4,})$",
+    r"|(?:redacted)+|your_.*_here|(?:example_?(?:key)?)+|x{4,}|\*{4,}|•{4,})$",
     re.IGNORECASE,
 )
 
-# R17: a REFERENCE to a secret is not the secret. Shell/template expansions
-# (`$VAR`, `${VAR}`, `$(cmd)`, `{{ … }}`) always; and — for unquoted values
-# only, since a quoted value is a literal whatever it looks like — code
-# expressions: a call or subscript (`os.environ[`, `os.getenv(`, `getenv(`), a
-# dotted attribute path (`process.env.X`, `settings.DB_PASSWORD`), or a
-# digit-free identifier that itself names a secret (`password=db_password`).
-_REFERENCE = re.compile(r"^(?:\$|\{\{)")
+# R17: a REFERENCE to a secret is not the secret. Each exemption is as narrow
+# as its syntax, because every one of them is a way for a real value to pass:
+#  - shell/template expansion: `${…}`, `$(…)`, `{{ … }}`, or a whole `$NAME`
+#    (env-style capitals, or a plain lowercase word) — never inside single
+#    quotes, where a shell does not expand;
+#  - and, for UNQUOTED values only (a quoted value is a literal):
+#    a call or subscript on a digit-free name (`os.environ[`, `getenv(`),
+#    a dotted path ending in a constant or a secret's name
+#    (`process.env.DB_PASSWORD`, `self.password`), or an identifier that names
+#    a secret (`password`, `db_password`, `dbPassword`).
+_SECRET_WORD = r"(?:password|passwd|pwd|secret|token|key)"
+_REFERENCE = re.compile(
+    r"^(?:\$\{|\$\(|\{\{|\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)[),;]*$)"
+)
 _CODE_EXPRESSION = re.compile(
-    r"^(?:[A-Za-z_][\w.]*[\[(]"
-    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+[),;]*$"
-    r"|(?=[A-Za-z_.]*(?:password|passwd|pwd|secret|token|key))[A-Za-z_.]+[),;]*$)",
-    re.IGNORECASE,
+    r"^(?:[A-Za-z_][A-Za-z_.]*[\[(]"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.(?:[A-Z][A-Z0-9_]*|(?i:[a-z_]*" + _SECRET_WORD
+    + r"[a-z_]*))[),;]*$"
+    r"|(?i:" + _SECRET_WORD + r"|api_?key)[),;]*$"
+    r"|(?=[A-Za-z]*_)(?i:[a-z_]*" + _SECRET_WORD + r"[a-z_]*)[),;]*$"
+    r"|[a-z]+(?:Password|Passwd|Pwd|Secret|Token|Key)[A-Za-z]*[),;]*$)"
 )
 _PLACEHOLDER_WORDS = re.compile(r"(?i)your|example|placeholder|redacted|change_?me|x{6,}")
 
@@ -84,11 +93,13 @@ def _assignment_value_is_real(match: re.Match[str]) -> bool:
     """For key=value matches: reject masked/placeholder values and references
     to a secret held elsewhere (FP control; R17)."""
     value = match.group("value")
-    if _PLACEHOLDER.match(value) or _REFERENCE.match(value):
+    # The character just before the value says whether (and how) it was quoted.
+    quote = match.string[match.start("value") - 1 : match.start("value")]
+    if _PLACEHOLDER.match(value):
         return False
-    # The character just before the value says whether it was quoted.
-    quoted = match.string[match.start("value") - 1 : match.start("value")] in ("'", '"')
-    return quoted or not _CODE_EXPRESSION.match(value)
+    if quote != "'" and _REFERENCE.match(value):
+        return False
+    return quote in ("'", '"') or not _CODE_EXPRESSION.match(value)
 
 
 def _token_is_real(match: re.Match[str]) -> bool:
