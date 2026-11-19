@@ -154,13 +154,25 @@ def test_timeout_kills_the_whole_server_process_group(tmp_path):
     with pytest.raises(ConnectorError):
         enumerate_target(target, timeout=2)
     assert time.monotonic() - start < 20
-    alive = []
-    for pid in map(int, pids.read_text().split()):
+    import subprocess
+
+    def running(pid: int) -> bool:
+        # A killed process can linger as a zombie until init reaps it (CI on Linux), and a
+        # zombie still answers kill(pid, 0) — it is dead, not a survivor.
         try:
             os.kill(pid, 0)
-            alive.append(pid)
         except ProcessLookupError:
-            pass
+            return False
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                               text=True).stdout.strip()
+        return bool(state) and not state.startswith("Z")
+
+    targets = list(map(int, pids.read_text().split()))
+    assert len(targets) == 2, "vacuity guard: the server did not record both processes"
+    deadline = time.monotonic() + 5
+    while any(map(running, targets)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    alive = [pid for pid in targets if running(pid)]
     for pid in alive:
         os.kill(pid, 9)
     assert alive == [], "server processes survived the scan"

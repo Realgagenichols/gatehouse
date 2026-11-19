@@ -122,7 +122,7 @@ class TestRegexFalsePositives:
 
     def test_aws_access_key(self, engine, tmp_file):
         """R3: AWS access key detected."""
-        content = "AWS_KEY=AKIAIOSFODNN7EXAMPLE\n"
+        content = "AWS_KEY=AKIAIOSFODNN7REALKEY\n"  # not the documented EXAMPLE key
         path = tmp_file(content)
         result = engine.classify_file(path)
         aws_findings = [f for f in result.findings if f.rule_name == "AWS_ACCESS_KEY"]

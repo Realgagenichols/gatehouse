@@ -47,3 +47,15 @@ def test_config_dir_honours_xdg_config_home(tmp_path, monkeypatch):
     assert config_dir() == tmp_path / "xdg" / "gatehouse"
     monkeypatch.setenv("XDG_CONFIG_HOME", "relative/ignored")
     assert config_dir().name == "gatehouse" and config_dir().parent.name == ".config"
+
+
+@pytest.mark.regression
+def test_aws_documentation_keys_are_not_secrets_but_real_shaped_keys_are(tmp_path):
+    """CI: README quoting AWS's documented example key made the read guard ask on it."""
+    doc = tmp_path / "notes.md"
+    doc.write_text("Never blocked: `AKIAIOSFODNN7EXAMPLE`, "
+                   "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")
+    assert evaluate_read(doc).tier != "restricted"
+    real = tmp_path / "creds.md"
+    real.write_text("key AKIAIOSFODNN7REALKEY\n")
+    assert evaluate_read(real).restricted_by_values

@@ -94,6 +94,9 @@ RULES: list[DetectionRule] = [
         description="AWS access key ID",
         pattern=r"\bAKIA[0-9A-Z]{16}\b",
         human_description="AWS access keys",
+        # AWS's documentation keys all end in EXAMPLE (AKIAIOSFODNN7EXAMPLE) — the same
+        # family the firewall never blocks; a README quoting one is not holding a secret.
+        validator=lambda m, _code: not m.group().endswith("EXAMPLE"),
     ),
     DetectionRule(
         name="AWS_SECRET_KEY",
@@ -101,6 +104,7 @@ RULES: list[DetectionRule] = [
         rule_type="regex",
         description="AWS secret access key",
         pattern=r"(?i)(?:aws_secret_access_key|aws_secret)\s*[=:]\s*['\"]?[A-Za-z0-9/+=]{40}",
+        validator=lambda m, _code: not m.group().endswith("EXAMPLEKEY"),
         human_description="AWS secret keys",
     ),
     DetectionRule(
