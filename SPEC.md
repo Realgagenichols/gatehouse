@@ -137,9 +137,13 @@ absolute path of the `gatehouse` executable plus `hook pre|post`. Re-running SHA
 - *Given* a fake HOME with `~/.claude/`, *when* `gatehouse setup --yes` runs twice, *then*
   settings.json contains one gatehouse entry per event and the second run reports no changes.
 
-**R31** setup SHALL record what it wrote in `~/.config/gatehouse/manifest.json`; `gatehouse
-uninstall` SHALL remove exactly those entries, restore routed MCP servers, and SHALL NOT report
-success while any gatehouse hook remains wired.
+**R31** `gatehouse uninstall` SHALL remove exactly the entries setup wrote — identified
+structurally (the `gatehouse hook pre|post -c <gatehouse config dir>/…` command shape and the
+`gatehouse` gateway entry), never by name alone — restore routed MCP servers from backups, and
+SHALL NOT report success while any gatehouse hook remains wired. A hand-written gatehouse hook
+pointing outside the gatehouse config dir SHALL be left alone.
+*(Amended 2026-11-19: was an ownership manifest; tollbooth's structural identification already
+meets the goal and is tested, so a manifest would be a second source of truth.)*
 
 **R32** setup SHALL vet every configured stdio/remote MCP server with frisk before routing it
 and SHALL show each verdict in the plan; servers with a `fail` verdict SHALL be flagged
@@ -149,9 +153,15 @@ prominently. `--skip-scan` disables this.
 Bash commands naming the paths) that target the gatehouse config dir or the Claude settings
 files carrying its hooks; (b) read guard — for `Read` (and `Grep` with a file path) of a
 Restricted file return `ask` with the findings summary; (c) firewall — tollbooth policy + DLP.
-The most severe outcome wins: deny > ask > allow/defer.
+The most severe outcome wins: deny > ask > allow/defer. Self-protection and the read guard
+apply in both firewall modes (observe mode must not be a way to disable the suite, and `ask`
+is consent, not a block); Bash commands that invoke `gatehouse setup|uninstall|mode` are also
+denied — the human runs those, not the agent. Self-protection is best-effort against Bash
+(an agent can obfuscate a path); the README SHALL say so.
 - *Given* `Edit` of `~/.config/gatehouse/claude-code.yaml`, *then* deny.
+- *Given* Bash `gatehouse mode observe`, *then* deny.
 - *Given* `Read` of a file containing SSNs, *then* `ask` with the reason naming SSNs.
+- *Given* `Read` of an ordinary source file, *then* no output beyond the firewall's.
 
 **R34** `gatehouse hook post` SHALL apply tollbooth result redaction.
 
@@ -183,7 +193,7 @@ an empty audit log.
 gatehouse/            agent-gatehouse (one wheel)
   cli.py              unified CLI; routes to component mains
   clients.py          shared client discovery + MCP config parsing   (M3)
-  setup.py            setup / uninstall / status / mode, manifest     (M3)
+  setup.py            setup / uninstall / status / mode (wraps tollbooth onboard) (M3)
   dispatch.py         hook pre|post: self-protect → read guard → firewall (M3)
   frisk/              vet
   tollbooth/          firewall + audit
@@ -192,8 +202,8 @@ bench/poison-garden/  separate workspace member, never imported by gatehouse
 tests/{frisk,tollbooth,dlpguard,suite}/
 ```
 
-Config lives in `~/.config/gatehouse/` (firewall YAML per client, dlp `policy.toml`, vet
-locks, manifest). The suite owns `settings.json` writes; components never write it directly.
+Config lives in `~/.config/gatehouse/` (firewall YAML per client, `dlp-policy.toml`, vet locks
+and last results, audit log, backups). Only the suite's setup/uninstall write client configs.
 
 ## Milestones
 

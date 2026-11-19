@@ -27,3 +27,4 @@ dist/
 *.egg-info/
 frisk.lock
 .venv.nosync/
+.claude/
