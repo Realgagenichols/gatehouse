@@ -157,8 +157,8 @@ def _redaction_context(tool_name: str, before: object, after: object, config_hin
             f"gatehouse masked {describe_counts(counts)} in this result before you saw "
             f"it (shown as {marker}). The file on disk is unchanged and still holds the "
             "real values: never write a marker into a file, and an edit that quotes a "
-            "masked line will not match. If these are test or example values, the user "
-            f"can add the file to `dlp.exempt_paths` in {config_hint}."
+            "masked line will not match. If that stops your task, tell the user: they "
+            "can exempt test data in gatehouse's settings. Do not change those yourself."
         )
     return (
         f"gatehouse masked {describe_counts(counts)} in this result before you saw it "
@@ -429,7 +429,10 @@ def run_hook(kind: str, config_path: str, stdin: TextIO, stdout: TextIO) -> int:
     raw_text = ""
     notice: str | None = None
     try:
-        raw_text = stdin.read()
+        try:
+            raw_text = stdin.read()
+        except OSError as exc:
+            raise HookInputError("hook stdin could not be read") from exc
         try:
             # Suite R49: a config that stops loading falls back to the last
             # version that did — a typo must not block (or unguard) every call.
@@ -469,7 +472,9 @@ def run_hook(kind: str, config_path: str, stdin: TextIO, stdout: TextIO) -> int:
             kind, exc, observe=observe, config_path=config_path, raw_text=raw_text
         )
     if notice is not None:
-        output = {**(output or {}), "systemMessage": notice}
+        # Joined, never replaced: a failure notice must not be lost (R16).
+        earlier = (output or {}).get("systemMessage")
+        output = {**(output or {}), "systemMessage": f"{notice} {earlier}" if earlier else notice}
     if output is not None:
         json.dump(output, stdout)
         stdout.write("\n")

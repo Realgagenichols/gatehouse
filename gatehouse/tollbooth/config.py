@@ -313,10 +313,16 @@ def _validate_gateway_config(raw: object, source: str) -> GatewayConfig:
 def load_config(path: str | Path) -> GatewayConfig:
     """Load and validate a firewall config. Raises ConfigError with a message
     that says which file and what is wrong — location only, never values."""
+    return _load_config_bytes(path)[0]
+
+
+def _load_config_bytes(path: str | Path) -> tuple[GatewayConfig, bytes]:
+    """load_config, plus the exact bytes that were validated."""
     path = Path(path)
     shown = display_path(path)
     try:
-        raw_text = path.read_text(encoding="utf-8")
+        raw_bytes = path.read_bytes()
+        raw_text = raw_bytes.decode("utf-8")
     except FileNotFoundError as exc:
         raise ConfigError(f"the config file {shown} does not exist") from exc
     except OSError as exc:
@@ -356,7 +362,7 @@ def load_config(path: str | Path) -> GatewayConfig:
                 f"the config file {shown} is not valid: rule {rule.name!r} names the "
                 f"server {rule.server!r}, which is not listed under `servers`"
             )
-    return config
+    return config, raw_bytes
 
 
 # -- last version that loaded (suite R49) ------------------------------------
@@ -370,14 +376,14 @@ def last_good_path(path: str | Path) -> Path:
     return path.with_name(f"{path.name}.last-good")
 
 
-def remember_good(path: str | Path) -> None:
-    """Keep a private copy of a config that has just loaded. Rewritten only
-    when the content changed; never raises — a copy that cannot be written
-    only means there is nothing to fall back to."""
+def remember_good(path: str | Path, current: bytes) -> None:
+    """Keep a private copy of a config that has just loaded: `current` is the
+    exact bytes that were validated — never a second read, which could pick up
+    a half-saved file. Rewritten only when the content changed; never raises —
+    a copy that cannot be written only means there is nothing to fall back to."""
     path = Path(path)
     target = last_good_path(path)
     try:
-        current = path.read_bytes()
         try:
             if target.read_bytes() == current:
                 return
@@ -401,14 +407,14 @@ def load_config_or_last_good(path: str | Path) -> tuple[GatewayConfig, ConfigErr
     does not, (the last version that loaded, why the current one does not).
     Raises the original ConfigError when there is no usable copy."""
     try:
-        config = load_config(path)
+        config, validated = _load_config_bytes(path)
     except ConfigError as exc:
         try:
             return load_config(last_good_path(path)), exc
         except ConfigError:
             pass
         raise
-    remember_good(path)
+    remember_good(path, validated)
     return config, None
 
 

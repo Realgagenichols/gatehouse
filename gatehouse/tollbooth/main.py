@@ -30,6 +30,7 @@ from gatehouse.tollbooth.config import (
     emit_client_config,
     gateway_version,
     import_client_config,
+    last_good_path,
     load_config,
     load_config_or_last_good,
     render_starter_yaml,
@@ -238,7 +239,10 @@ def build_gateway(
             path=config.audit.log,
         ),
     )
-    upstreams = {name: build_upstream(name, spec) for name, spec in config.servers.items()}
+    upstreams = {
+        name: build_upstream(name, spec, str(config_path) if config_path else None)
+        for name, spec in config.servers.items()
+    }
     return Gateway(upstreams=upstreams, pipeline=pipeline)
 
 
@@ -497,7 +501,10 @@ def _report_config_hint(
         try:
             config = load_config(candidate)
         except ConfigError:
-            continue  # a broken config can't be the one that produced the events
+            try:  # the hook is running on the last version that loaded (suite R49)
+                config = load_config(last_good_path(candidate))
+            except ConfigError:
+                continue  # nothing loadable can't be what produced the events
         loadable += 1
         if config.mode == "observe":
             observing.append(show(candidate, Path.home()))
@@ -679,15 +686,16 @@ def cmd_auth_login(server: str, config_path: str) -> int:
         anyio.run(perform_login, server, spec.url, spec.auth)
     except OAuthFlowError as exc:
         # OAuthFlowError messages are sanitized (no codes/tokens) — safe to show.
-        print(f"gatehouse: login failed for {server!r}: {exc}", file=sys.stderr)
+        print(f"gatehouse: sign-in to {server!r} failed: {exc}", file=sys.stderr)
         return 1
-    except Exception as exc:  # noqa: BLE001 - type only; never echo a raw error
+    except Exception as exc:  # noqa: BLE001 - never echo a raw error; type to the log
+        log.error("login for %r raised %s", server, type(exc).__name__)
         print(
-            f"gatehouse: login failed for {server!r} ({type(exc).__name__})",
+            f"gatehouse: sign-in to {server!r} failed with an unexpected error; try again",
             file=sys.stderr,
         )
         return 1
-    print(f"gatehouse: authenticated {server!r}; token stored.")
+    print(f"gatehouse: signed in to {server!r}; the token is saved.")
     return 0
 
 

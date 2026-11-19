@@ -209,8 +209,11 @@ def _connection_is_remote(match: re.Match[str]) -> bool:
     """A connection string to this machine holds a development password. The
     host is whatever follows the LAST `@` of the authority, as a URL parser
     reads it — `user:pw@localhost@db.example.com` is not loopback."""
-    authority = re.split(r"[/?#]", match.group("host"), maxsplit=1)[0].rstrip("\"'`),;.>")
-    if "@" in authority:
+    rest = match.group("host")
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0].rstrip("\"'`),;.>")
+    # Not one plain host: a second `@`, a host list (`localhost,db.prod`), or a
+    # `host=`/`hostaddr=` parameter that overrides the authority (libpq).
+    if "@" in authority or "," in authority or re.search(r"(?i)[?&]host(?:addr)?=", rest):
         return True
     if authority.startswith("["):
         host = authority[: authority.find("]") + 1]
@@ -519,7 +522,7 @@ def path_is_exempt(call: ToolCall, patterns: Sequence[str]) -> bool:
         pattern = os.path.normpath(os.path.expanduser(pattern))
         candidates = [pattern] if os.path.isabs(pattern) else [pattern, f"*/{pattern}"]
         if not _GLOB_CHARS.search(pattern):
-            candidates += [f"{c}/*" for c in list(candidates)]
+            candidates += [f"{c.rstrip('/')}/*" for c in list(candidates)]
         if any(fnmatchcase(path, c) for c in candidates):
             return True
     return False
@@ -650,7 +653,9 @@ class DlpResultInterceptor:
         return self.overrides.get(pattern_id, "redact")
 
     def check_result(self, call: ToolCall, content: str) -> ResultEdit:
-        if path_is_exempt(call, self.exempt_paths):
+        # Suite R44: only what a Read of an exempt file returns. Other tools'
+        # results are still masked, whatever path they name.
+        if call.tool == "Read" and path_is_exempt(call, self.exempt_paths):
             return ResultEdit(content=content)
         detections = scan(content)
         blocked = sorted(

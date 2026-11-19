@@ -26,6 +26,7 @@ from gatehouse.tollbooth.config import (
     expand_env_refs,
 )
 from gatehouse.tollbooth.oauth import FailClosedReauth, TokenStorageError, build_oauth_provider
+from gatehouse.tollbooth.paths import shell_path
 
 log = logging.getLogger(__name__)
 
@@ -225,9 +226,16 @@ class HttpUpstream:
     enter/exit the task group that owns the runner.
     """
 
-    def __init__(self, name: str, config: HttpUpstreamConfig, init_timeout: float | None = None):
+    def __init__(
+        self,
+        name: str,
+        config: HttpUpstreamConfig,
+        init_timeout: float | None = None,
+        config_path: str | None = None,
+    ):
         self.name = name
         self.config = config
+        self.config_path = config_path  # only to name it in the sign-in command
         self.init_timeout = init_timeout or DEFAULT_INIT_TIMEOUT
         self._stack: AsyncExitStack | None = None
         self._tg: anyio.abc.TaskGroup | None = None
@@ -412,7 +420,8 @@ class HttpUpstream:
         only, with the recovery command, never any token detail (N2)."""
         return UpstreamError(
             f"server {self.name!r} needs you to sign in ({_url_origin(self.config.url)}): "
-            f"run `gatehouse gateway auth login {self.name} -c <config>`"
+            f"run `gatehouse gateway auth login {self.name}"
+            + (f" -c {shell_path(self.config_path)}`" if self.config_path else "`")
         )
 
     async def list_tools(self) -> list[types.Tool]:
@@ -454,11 +463,13 @@ class HttpUpstream:
         await self._shutdown()
 
 
-def build_upstream(name: str, config: UpstreamConfig) -> UpstreamTransport:
+def build_upstream(
+    name: str, config: UpstreamConfig, config_path: str | None = None
+) -> UpstreamTransport:
     """Construct the transport matching a server config's type (N1)."""
     if isinstance(config, StdioUpstreamConfig):
         return StdioUpstream(name, config)
     if isinstance(config, HttpUpstreamConfig):
-        return HttpUpstream(name, config)
+        return HttpUpstream(name, config, config_path=config_path)
     # Unreachable: config is the StdioUpstreamConfig | HttpUpstreamConfig union.
     raise UpstreamError(f"upstream {name!r}: unsupported transport config")

@@ -284,7 +284,9 @@ def resolve_binary(
             env=dict(env),
         )
     except (OSError, subprocess.CalledProcessError) as exc:
-        raise OnboardError(f"`uv tool dir --bin` failed ({type(exc).__name__})") from exc
+        raise OnboardError(
+            "could not ask uv where it installs tools (`uv tool dir --bin` failed)"
+        ) from exc
     bin_dir = Path(out.stdout.strip())
     installed = _installed_tool_version(uv, env, run)
     if installed is not None and _version_key(installed) > _version_key(version):
@@ -717,7 +719,10 @@ def apply_plan(
         try:
             run(plan.install_cmd, check=True)
         except (OSError, subprocess.CalledProcessError) as exc:
-            raise OnboardError(f"installing gatehouse failed ({type(exc).__name__})") from exc
+            raise OnboardError(
+                "installing gatehouse failed — run this yourself to see why: "
+                + " ".join(plan.install_cmd)
+            ) from exc
     messages: list[str] = []
     backups = plan.config_dir / "backups"
     for cp in todo:

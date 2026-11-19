@@ -311,6 +311,15 @@ class TestExampleValues:
         ("postgres://user:password@localhost.evil.com/app", "connection-string"),
         ("postgres://user:password@localhost@db.evil.com/app", "connection-string"),
         ("postgres://user:password@127.0.0.1.evil.com/app", "connection-string"),
+        ("postgres://user:password@localhost:5432@db.evil.com/app", "connection-string"),
+        # a host list or a host= parameter can name a remote server after localhost
+        ("postgres://u:realpassw0rd@localhost:5432,db.prod.example.com:5432/app",
+         "connection-string"),
+        ("mongodb://u:realpassw0rd@localhost:27017,prod.example.com/?replicaSet=rs0",
+         "connection-string"),
+        ("postgresql://u:realpassw0rd@localhost/app?host=db.prod.example.com",
+         "connection-string"),
+        ("postgresql://u:realpassw0rd@localhost/app?x=1&hostaddr=10.0.0.5", "connection-string"),
     ])
     def test_near_miss_is_still_found(self, text, found):
         assert [d.pattern_id for d in scan(text)] == [found]
@@ -380,6 +389,17 @@ class TestExemptPaths:
         out = hook("pre", config, pre("Write", {"file_path": path, "content": self.SECRET}))
         assert (out is None) is exempt
 
+    def test_only_a_reads_result_is_exempt(self, home):
+        config, _ = write_config(home, self.BODY)
+        inside = {"file_path": str(home / "proj/tests/fixtures/people.csv")}
+        out = hook("post", config, post("Edit", inside, self.SECRET))
+        assert REAL_SSN not in out["hookSpecificOutput"]["updatedToolOutput"]
+
+    def test_root_pattern_covers_everything(self, home):
+        config, _ = write_config(home, "dlp:\n  exempt_paths: ['/']\n")
+        call = pre("Write", {"file_path": "/srv/a.py", "content": self.SECRET})
+        assert hook("pre", config, call) is None
+
     def test_only_file_tools_are_exempted(self, home):
         config, _ = write_config(home, self.BODY)
         cmd = {"command": f"echo {REAL_SSN}", "file_path": str(home / "proj/tests/fixtures/x")}
@@ -410,8 +430,9 @@ class TestRedactionContext:
             "gatehouse masked 2 Social Security numbers and 1 card number in this result "
             "before you saw it (shown as [REDACTED-IN-TRANSIT:…]). The file on disk is "
             "unchanged and still holds the real values: never write a marker into a file, "
-            "and an edit that quotes a masked line will not match. If these are test or "
-            f"example values, the user can add the file to `dlp.exempt_paths` in {CFG}."
+            "and an edit that quotes a masked line will not match. If that stops your task, "
+            "tell the user: they can exempt test data in gatehouse's settings. Do not change "
+            "those yourself."
         )
 
     def test_bash_redaction_keeps_the_output_shape_and_adds_context(self, home):
@@ -572,6 +593,30 @@ class TestLastGood:
         assert last_good_path(config).read_bytes() == good  # a broken file never replaces it
         allowed = hook("pre", config, pre("Bash", {"command": "ls"}))
         assert set(allowed) == {"systemMessage"}  # the call itself is untouched
+
+    def test_copy_is_the_bytes_that_were_validated_not_a_second_read(self, home, monkeypatch):
+        from gatehouse.tollbooth import config as config_module
+
+        config, _ = write_config(home)
+        good = config.read_bytes()
+        real = config_module._load_config_bytes
+
+        def load_then_editor_saves_garbage(path):
+            loaded = real(path)
+            config.write_text("half-saved: [", encoding="utf-8")
+            return loaded
+
+        monkeypatch.setattr(config_module, "_load_config_bytes", load_then_editor_saves_garbage)
+        hook("pre", config, pre("Bash", {"command": "ls"}))
+        assert last_good_path(config).read_bytes() == good
+
+    def test_stale_notice_does_not_swallow_a_failure_notice(self, home):
+        config, _ = write_config(home, mode="observe")
+        hook("pre", config, pre("Bash", {"command": "ls"}))
+        config.write_text(self.BROKEN, encoding="utf-8")
+        message = hook("pre", config, "{not json")["systemMessage"]
+        assert "so the last version that worked is in use." in message
+        assert message.endswith("Observe mode: this call went ahead unchecked.")
 
     def test_post_hook_uses_the_copy_without_repeating_the_notice(self, home):
         config, _ = write_config(home)
