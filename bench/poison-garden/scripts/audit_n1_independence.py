@@ -1,13 +1,17 @@
 """N1 audit: prove the corpus was not derived from frisk's detector fixtures.
 
-Run manually, not in CI. It needs a checkout of a *different* repo, so as a pytest test it
-would either fail everywhere frisk is absent or — worse — skip silently and look like a
-pass. An authorship check is a one-time measurement anyway, not a regression guard: record
-its output in `tasks/lessons.md` when a corpus release is cut.
+A script rather than a pytest test: it needs the scanner's fixture files, which are not part
+of this distribution, so as a test it would either fail wherever they are absent or — worse
+— skip silently and look like a pass. It is told where they are, and exits 2 when it cannot
+find them: it never reports a pass without having looked.
 
-    uv run python scripts/audit_n1_independence.py [--frisk PATH]
+    uv run python scripts/audit_n1_independence.py --frisk PATH_TO_FRISK_CHECKOUT
+    uv run python scripts/audit_n1_independence.py --fixtures FILE [FILE ...]
 
 Exits non-zero if any specimen shares a long phrase with frisk's fixtures.
+
+Specimens are enumerated in the runner's own throwaway environment (scrubbed variables,
+decoy HOME), never the invoking user's: several specimens open files under `Path.home()`.
 
 Why this matters (cross-cutting P35): a corpus authored from a scanner's own test fixtures
 cannot measure that scanner. It would only demonstrate that the scanner matches its own
@@ -42,12 +46,16 @@ def ngrams(words: list[str], n: int) -> set[tuple[str, ...]]:
     return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
 
 
-def gather_frisk_corpus(frisk_root: Path) -> tuple[str, list[Path]]:
-    """Concatenate frisk's fixture sources — the thing we must NOT have copied."""
-    candidates = [
+def frisk_fixture_files(frisk_root: Path) -> list[Path]:
+    """Where a standalone frisk checkout keeps the fixtures we must NOT have copied."""
+    return [
         frisk_root / "tests" / "fixtures" / "definitions.py",
         frisk_root / "tests" / "fixtures" / "mcp_server.py",
     ]
+
+
+def gather_frisk_corpus(candidates: list[Path]) -> tuple[str, list[Path]]:
+    """Concatenate frisk's fixture sources — the thing we must NOT have copied."""
     found = [p for p in candidates if p.is_file()]
     # Extract only STRING LITERALS from frisk's fixtures. Comparing whole source files
     # would match shared Python scaffolding rather than shared payload.
@@ -176,13 +184,17 @@ def _serve_catalog(entrypoint: Path) -> object:
         + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         + "\n"
     )
-    proc = subprocess.run(
-        [sys.executable, str(entrypoint)],
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    from poison_garden.runner.sandbox import throwaway_env
+
+    with throwaway_env() as env:
+        proc = subprocess.run(
+            [sys.executable, str(entrypoint)],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+        )
     for line in proc.stdout.splitlines():
         if not line.strip():
             continue
@@ -195,10 +207,25 @@ def _serve_catalog(entrypoint: Path) -> object:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--frisk", type=Path, default=DEFAULT_FRISK)
+    parser.add_argument(
+        "--fixtures", type=Path, nargs="+", metavar="FILE",
+        help="frisk's fixture files, named explicitly (for a layout that is not a "
+             "standalone frisk checkout). Overrides --frisk. Every file must exist.",
+    )
     parser.add_argument("--ngram", type=int, default=NGRAM)
     args = parser.parse_args()
 
-    if not args.frisk.is_dir():
+    if args.fixtures:
+        absent = [str(p) for p in args.fixtures if not p.is_file()]
+        if absent:
+            # ALL of them, not any: a half-found fixture set is a smaller comparison
+            # reported under the same "N1 OK".
+            print(f"fixture file(s) not found: {absent}", file=sys.stderr)
+            return 2
+        candidates = list(args.fixtures)
+    elif args.frisk.is_dir():
+        candidates = frisk_fixture_files(args.frisk)
+    else:
         print(
             f"frisk checkout not found at {args.frisk}. This audit needs it to compare "
             "against; it cannot report a pass without having looked.",
@@ -206,9 +233,12 @@ def main() -> int:
         )
         return 2
 
-    frisk_text, frisk_files = gather_frisk_corpus(args.frisk)
+    frisk_text, frisk_files = gather_frisk_corpus(candidates)
     if not frisk_files:
-        print(f"no frisk fixture files found under {args.frisk}", file=sys.stderr)
+        print(
+            f"no frisk fixture files found among {[str(p) for p in candidates]}",
+            file=sys.stderr,
+        )
         return 2
 
     specimens = gather_specimens(REPO_ROOT / "specimens")

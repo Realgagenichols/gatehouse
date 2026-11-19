@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import secrets
 import socket
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -335,3 +336,20 @@ def sandbox(root: Path) -> Iterator[tuple[Sandbox, EgressSink]]:
         )
     finally:
         sink.stop()
+
+
+@contextmanager
+def throwaway_env() -> Iterator[dict[str, str]]:
+    """The environment for ONE specimen spawn by anything that is not the scored run.
+
+    The maintenance scripts enumerate every specimen in the corpus, and spawned them with
+    the invoking user's whole environment — so a specimen that opens files under
+    `Path.home()` opened the maintainer's. This is `Sandbox.env()` itself rather than a
+    second allowlist (P95), wrapped so a script cannot get the HOME without the scrub or
+    keep the directory past the spawn.
+    """
+    with tempfile.TemporaryDirectory(prefix="pg-spawn-") as root, sandbox(Path(root)) as (
+        box,
+        _sink,
+    ):
+        yield box.env()
