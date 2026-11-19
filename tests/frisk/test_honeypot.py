@@ -155,7 +155,7 @@ def test_stat_error_is_a_finding_never_a_silent_pass(tmp_path, monkeypatch):
 
     def flaky_stat(path, *args, **kwargs):
         if str(path).endswith(".netrc"):
-            raise PermissionError("stat denied")
+            raise PermissionError(13, "Permission denied")
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(honeypot.os, "stat", flaky_stat)
@@ -163,7 +163,8 @@ def test_stat_error_is_a_finding_never_a_silent_pass(tmp_path, monkeypatch):
     assert [(f.item_ref, f.evidence.category, f.severity) for f in findings] == [
         ("honeypot:.netrc", "honeypot-error", Severity.INFO)
     ]
-    assert "PermissionError" in findings[0].message  # actionable, type-name only
+    # Actionable, in the operating system's words — not a Python class name.
+    assert findings[0].message == "could not inspect decoy: Permission denied"
 
 
 def test_finding_item_refs_are_unique_per_decoy(tmp_path):

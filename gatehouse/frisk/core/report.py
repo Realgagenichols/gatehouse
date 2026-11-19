@@ -13,8 +13,8 @@ import json
 from collections import Counter
 
 from gatehouse.frisk import __version__
-from gatehouse.frisk.core.models import Finding, Inventory, ItemKind
-from gatehouse.frisk.core.sanitize import c0_escape
+from gatehouse.frisk.core.models import Finding, Inventory, ItemKind, Severity
+from gatehouse.frisk.core.sanitize import c0_escape, redact_url_secrets
 from gatehouse.frisk.core.score import Assessment
 
 DETECTOR_LABELS = {
@@ -46,7 +46,7 @@ def render_human(
     inventory_desc = ", ".join(
         f"{kind_counts.get(kind, 0)} {kind.value}s" for kind in ItemKind
     )
-    lines.append(f"frisk report — {server} ({inventory_desc})")
+    lines.append(f"gatehouse scan — {server} ({inventory_desc})")
 
     sev_counts = Counter(f.severity for f in findings)
     counts_desc = (
@@ -73,9 +73,9 @@ def render_human(
 
     for f in sorted(findings, key=lambda f: (-f.severity, f.detector, f.item_ref, f.field)):
         label = DETECTOR_LABELS.get(f.detector, f.detector)
+        # No byte offset here: it locates the match for a script (JSON and SARIF keep it),
+        # and means nothing to a person reading a terminal.
         where = f"{c0_escape(f.item_ref)} · {c0_escape(f.field)}"
-        if f.evidence.offset is not None:
-            where += f" @ byte {f.evidence.offset}"
         lines.append(f"[{f.severity.name}] {f.detector} {label} — {where}")
         lines.append(f"    {c0_escape(f.message)}")
         detail = f"    ({c0_escape(f.evidence.category)})"
@@ -87,6 +87,9 @@ def render_human(
         # The detectors are deterministic patterns: a paraphrased, translated or encoded
         # injection is out of their reach by design. Say what was measured.
         lines.append("no findings — no known pattern matched; this is not proof the server is safe")
+    elif assessment.highest is not None and assessment.highest <= Severity.INFO:
+        lines.append("")
+        lines.append("informational notes only — this is not proof the server is safe")
 
     # Accepted findings are LISTED, not hidden. A baseline changes what fails the build; a
     # report that omitted them would misdescribe what the server actually advertises.
@@ -111,6 +114,73 @@ def render_human(
                 f"{c0_escape(field_path)} ({c0_escape(category)})"
             )
     return "\n".join(lines) + "\n"
+
+
+# Longest description kept in a JSON `definitions` entry. Long enough to show a person what a
+# tool says about itself; bounded because the suite stores these with every baseline.
+DESCRIPTION_LIMIT = 2000
+
+
+def version_doc() -> dict:
+    """`frisk_version` is the key existing consumers read; `gatehouse_version` is the same
+    value under the product's name."""
+    return {"frisk_version": __version__, "gatehouse_version": __version__}
+
+
+def _visible(text: str | None) -> str:
+    """Server-written text made safe to store and print: credentials in URLs masked, control
+    characters escaped, length bounded with a marker that says how much was cut."""
+    escaped = c0_escape(redact_url_secrets(text or ""))
+    if len(escaped) <= DESCRIPTION_LIMIT:
+        return escaped
+    cut = len(escaped) - DESCRIPTION_LIMIT
+    return f"{escaped[:DESCRIPTION_LIMIT]}… [truncated, {cut} more characters]"
+
+
+# Stands in for a description that carries the sandbox's decoy credentials back out.
+WITHHELD = "[withheld — this text contains decoy credentials the server took from the sandbox]"
+# The item ref the honeypot uses for a match in the server's own identity or instructions.
+SERVER_REF = "(server)"
+
+
+def definitions_doc(inventory: Inventory, withheld: frozenset[str] = frozenset()) -> list[dict]:
+    """What the server tells the model, one entry per lockfile entry and in the same order:
+    the server's own instructions first, then every tool, resource and prompt.
+
+    `ref` is exactly the ref the lockfile uses, so a caller holding "this ref changed" can
+    show the text before and after. Only what the server advertised is here — never the
+    environment or credentials it was started with. ``withheld`` are item refs whose text
+    must not be repeated at all (a server that read the decoy credentials and wrote them
+    into a description): report output never carries credential material, decoy or not.
+    """
+    info = inventory.server_info
+    hide_server = SERVER_REF in withheld
+    docs = [
+        {
+            "ref": "serverInfo",
+            "name": WITHHELD if hide_server else _visible(str(info.get("name", ""))),
+            "version": WITHHELD if hide_server else _visible(str(info.get("version", ""))),
+            "description": (
+                WITHHELD if hide_server else _visible(str(info.get("instructions", "")))
+            ),
+        }
+    ]
+    docs += [
+        {
+            "ref": c0_escape(item.ref),
+            "name": _visible(item.name),
+            "description": WITHHELD if item.ref in withheld else _visible(item.description),
+        }
+        for item in inventory.items
+    ]
+    return docs
+
+
+def withheld_refs(findings: list[Finding]) -> frozenset[str]:
+    """Refs whose text carries decoy credentials, from the honeypot's own findings."""
+    return frozenset(
+        f.item_ref for f in findings if f.evidence.category == "canary-exfiltration"
+    )
 
 
 def _finding_doc(f: Finding) -> dict:
@@ -139,7 +209,7 @@ def render_json(
     fail_on: str | None = None,
 ) -> str:
     doc = {
-        "frisk_version": __version__,
+        **version_doc(),
         "verdict": assessment.verdict,
         "risk_score": assessment.score,
         "highest_severity": assessment.highest.name if assessment.highest else None,
@@ -162,6 +232,7 @@ def render_json(
                 findings, key=lambda f: (-f.severity, f.detector, f.item_ref, f.field)
             )
         ],
+        "definitions": definitions_doc(inventory, withheld_refs([*findings, *(accepted or [])])),
     }
     # ensure_ascii keeps every control character escaped in the serialized output (R15).
     return json.dumps(doc, indent=2, ensure_ascii=True) + "\n"

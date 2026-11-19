@@ -339,13 +339,12 @@ def prepare_stdio(
         limits.append(f"ulimit -v {options.memory_mb * 1024} 2>/dev/null")
     if options.memory_mb and not rlimits.memory:
         warnings.append(
-            "this platform does not enforce a memory rlimit (macOS has no working "
-            "RLIMIT_AS) — the CPU limit and the hard wall-clock timeout still bound a "
-            "runaway server, but its memory use is not capped"
+            "the server's memory use is not capped on this system; the CPU limit and "
+            "timeout still apply"
         )
     if not rlimits.cpu:
-        warnings.append("this platform does not enforce a CPU rlimit — only the wall-clock "
-                        "timeout bounds a runaway server")
+        warnings.append("the server's CPU use is not capped on this system; only the "
+                        "timeout stops a runaway server")
     rlimit_script = "; ".join([*limits, 'exec "$@"'])
     inner = [target.command, *target.args]
 
@@ -370,9 +369,9 @@ def prepare_stdio(
         mode = "fallback"
         warnings.insert(
             0,
-            "seatbelt (sandbox-exec) unavailable — running with the lightweight fallback "
-            "(scrubbed env + fake HOME + rlimits + timeout, NO network/filesystem seatbelt). "
-            "Untrusted code is only weakly contained.",
+            "the macOS sandbox (sandbox-exec) is not available here — the server runs "
+            "with a clean environment, a fake home folder and a timeout, but NOTHING stops "
+            "it using the network or reading your files. It is only weakly contained.",
         )
         command, args = _wrap_rlimits(rlimit_script, inner)
 

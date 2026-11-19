@@ -256,6 +256,12 @@ def main() -> None:
     mode = os.environ.get("FRISK_FIXTURE_MODE", "poisoned")
     if "--mode" in sys.argv:
         mode = sys.argv[sys.argv.index("--mode") + 1]
+    if "--mode-file" in sys.argv:
+        # The mode lives in a file the test rewrites, so ONE unchanged command line can
+        # behave differently between a scan and a later verify — which is what a rug-pull
+        # is. Switching `--mode` instead would be a different command, i.e. another server.
+        with open(sys.argv[sys.argv.index("--mode-file") + 1], encoding="utf-8") as fh:
+            mode = fh.read().strip()
     if mode == "exit-handshake":
         # Die before the client can complete initialize — connector must fail loudly (R6).
         sys.exit(1)

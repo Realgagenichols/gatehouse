@@ -77,4 +77,4 @@ def test_verify_refuses_to_call_a_truncated_enumeration_unchanged(tmp_path):
     result = run_frisk(*verify_args("endless", "--lock", str(lock), "--quiet"))
     assert result.returncode == 2
     assert "OK" not in result.stdout
-    assert "page cap" in result.stderr
+    assert "its list of tools is too long to read in full" in result.stderr

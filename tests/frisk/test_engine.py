@@ -51,7 +51,10 @@ def test_raising_detector_emits_finding_not_silent_pass():
     f = findings[0]
     assert f.detector == "D9"
     assert f.severity is Severity.HIGH
-    assert "errored" in f.message and "ValueError" in f.message
+    assert f.message == (
+        "check D9 could not run on this server (an internal error); "
+        "results for this check are incomplete"
+    )  # says which check and that the result is partial; no exception type or text
 
 
 def test_error_finding_never_echoes_exception_contents():

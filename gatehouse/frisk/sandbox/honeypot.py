@@ -132,7 +132,7 @@ def inspect_decoys(decoys: DecoySet) -> list[Finding]:
                     relpath,
                     Severity.INFO,
                     "honeypot-error",
-                    f"could not inspect decoy: {type(exc).__name__}",
+                    f"could not inspect decoy: {exc.strerror or 'it could not be read'}",
                 )
             )
             continue

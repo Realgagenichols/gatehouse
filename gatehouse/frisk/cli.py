@@ -1,14 +1,18 @@
-"""frisk command-line entry point: `frisk scan` and `frisk verify`."""
+"""The vetter's command line: `gatehouse scan` and `gatehouse verify`."""
 
 from __future__ import annotations
 
 import argparse
+import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
 from gatehouse.frisk import __version__
 from gatehouse.frisk.connector import (
+    NOT_FOUND,
+    PROTOCOL,
     ConnectorError,
     RemoteTarget,
     StdioTarget,
@@ -46,19 +50,53 @@ from gatehouse.frisk.core.sarif import render_multi_sarif, render_sarif
 from gatehouse.frisk.core.score import Assessment, assess, exit_code, parse_fail_on
 from gatehouse.frisk.lockfile import (
     LockError,
+    LockTarget,
     diff_lock,
     lock_name,
+    lock_target,
     read_config_lock,
     read_lock,
+    read_lock_target,
     render_diff,
     write_config_lock,
     write_lock,
 )
 from gatehouse.frisk.sandbox import SandboxOptions, inspect_decoys, prepare_stdio, scan_for_canary
 
-DEFAULT_LOCK = "frisk.lock"
-DEFAULT_AUTH_ENV = "FRISK_AUTH_TOKEN"
+DEFAULT_LOCK = "gatehouse.lock"
+LEGACY_LOCK = "frisk.lock"  # the default name before the rename; still read by verify
+DEFAULT_AUTH_ENV = "GATEHOUSE_AUTH_TOKEN"
+LEGACY_AUTH_ENV = "FRISK_AUTH_TOKEN"  # still honoured when the new name is unset
+DEFAULT_TIMEOUT = 30.0
 EXIT_OPERATIONAL_ERROR = 2
+
+log = logging.getLogger(__name__)
+
+SCAN_EPILOG = """\
+examples:
+  gatehouse scan npx -y @modelcontextprotocol/server-filesystem ~/notes
+      check one server before you add it to an agent
+  gatehouse scan https://mcp.example.com/mcp
+      check a remote server (set GATEHOUSE_AUTH_TOKEN if it needs a token)
+  gatehouse scan --all
+      check every server of every agent on this machine; add --accept-changes
+      (optionally followed by server names) to accept servers that changed
+      since the last scan
+
+Options go BEFORE the server command; everything after it is passed to the server.
+"""
+
+VERIFY_EPILOG = """\
+examples:
+  gatehouse verify npx -y @modelcontextprotocol/server-filesystem ~/notes
+      has this server changed since `gatehouse scan` wrote gatehouse.lock?
+  gatehouse verify --lock notes.lock https://mcp.example.com/mcp
+      the same, against a lockfile you named at scan time
+  gatehouse verify --all
+      check every server of every agent against what was last accepted
+
+Exit code 0 means nothing changed; 2 means something changed or could not be checked.
+"""
 
 
 def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
@@ -69,11 +107,25 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"gatehouse {__version__}")
     sub = parser.add_subparsers(dest="command")
 
-    for name, help_text in (
-        ("scan", "connect, enumerate, and risk-score an MCP server"),
-        ("verify", "re-enumerate and diff against a frisk.lock baseline (rug-pull check)"),
+    for name, help_text, epilog in (
+        (
+            "scan",
+            "start an MCP server in a sandbox, read what it tells your AI, and rate the risk",
+            SCAN_EPILOG,
+        ),
+        (
+            "verify",
+            "check whether a server changed since it was scanned (compares with the lockfile)",
+            VERIFY_EPILOG,
+        ),
     ):
-        p = sub.add_parser(name, help=help_text)
+        p = sub.add_parser(
+            name,
+            help=help_text,
+            description=help_text[0].upper() + help_text[1:] + ".",
+            epilog=epilog,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
         p.add_argument(
             "target",
             nargs="?",
@@ -84,7 +136,14 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
             nargs=argparse.REMAINDER,
             help="arguments passed to the stdio command (after the command name)",
         )
-        p.add_argument("--no-sandbox", action="store_true", help="disable the seatbelt sandbox")
+        p.add_argument(
+            "--no-sandbox",
+            action="store_true",
+            help=(
+                "run the server without the macOS sandbox, so it can use the network and "
+                "read your files — only for a server you already trust"
+            ),
+        )
         p.add_argument(
             "--transport",
             choices=["auto", "http", "sse"],
@@ -93,12 +152,20 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
         )
         p.add_argument(
             "--auth-env",
-            default=DEFAULT_AUTH_ENV,
-            help=f"env var holding a remote bearer token (default: {DEFAULT_AUTH_ENV})",
+            default=None,
+            help=(
+                "environment variable holding the access token for a remote server "
+                f"(default: {DEFAULT_AUTH_ENV})"
+            ),
         )
-        p.add_argument("--timeout", type=float, default=30.0, help="hard wall-clock timeout (s)")
         p.add_argument(
-            "--lock", default=DEFAULT_LOCK, help=f"lockfile path (default: {DEFAULT_LOCK})"
+            "--timeout",
+            type=float,
+            default=DEFAULT_TIMEOUT,
+            help=f"seconds to wait for the server before giving up (default: {DEFAULT_TIMEOUT:g})",
+        )
+        p.add_argument(
+            "--lock", default=None, help=f"lockfile path (default: {DEFAULT_LOCK})"
         )
 
         p.add_argument(
@@ -118,7 +185,7 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
 
     scan = sub.choices["scan"]
     scan.add_argument("--format", choices=["human", "json", "sarif"], default="human")
-    scan.add_argument("--no-lock", action="store_true", help="do not write a frisk.lock")
+    scan.add_argument("--no-lock", action="store_true", help="do not write a lockfile")
     scan.add_argument(
         "--fail-on",
         choices=["info", "low", "medium", "high", "critical"],
@@ -147,7 +214,7 @@ class UsageError(Exception):
 
 
 def _known_option_strings(parser: argparse.ArgumentParser) -> set[str]:
-    """Every option string frisk itself defines, subcommands included.
+    """Every option string the vetter itself defines, subcommands included.
 
     Derived from the parser rather than listed, so adding a flag cannot leave the check
     behind (Pattern 26). The top-level parser only owns ``-h``; the real flags live on the
@@ -168,59 +235,124 @@ def _known_option_strings(parser: argparse.ArgumentParser) -> set[str]:
 
 
 def _reject_swallowed_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Refuse frisk's own flags when they appear AFTER the target (R6 applied to argv).
+    """Refuse our own flags when they appear AFTER the target (R6 applied to argv).
 
     `args.args` is `argparse.REMAINDER`, so everything after the target goes to the child.
-    That is what lets `frisk scan npx -y pkg --verbose` work, but it also meant
-    `frisk scan srv --format json` silently produced a HUMAN report: a CI job parsing that
-    output gets prose and no error. Anything that looks like one of ours is a mistake worth
-    stopping for.
+    That is what lets `gatehouse scan npx -y pkg --verbose` work, but it also meant
+    `gatehouse scan srv --format json` silently produced a HUMAN report: a CI job parsing
+    that output gets prose and no error. Anything that looks like one of ours is a mistake
+    worth stopping for.
 
     `--` is the escape hatch, with the usual meaning: everything after it is the child's,
-    even if it collides with a frisk flag.
+    even if it collides with one of our flags.
     """
     passthrough = args.args.index("--") if "--" in args.args else len(args.args)
     ours = _known_option_strings(parser)
     for stray in (a for a in args.args[:passthrough] if a.split("=", 1)[0] in ours):
         raise UsageError(
-            f"{stray!r} came after the target, so it went to the server instead of frisk. "
-            f"frisk's own options go BEFORE the target: "
-            f"frisk {args.command} {stray} … <target> [server args]. "
+            f"{stray!r} came after the server command, so it would be passed to the "
+            f"server instead of gatehouse. Put gatehouse's options BEFORE it: "
+            f"gatehouse {args.command} {stray} … <target> [server args]. "
             f"If {stray!r} really is meant for the server, put it after a bare --."
         )
+
+
+def _auth_token(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """(variable name, token) for a remote server, or (None, None).
+
+    With no --auth-env the new default is read first and the pre-rename name second, so a
+    setup that exports the old one keeps working. An explicit --auth-env means exactly that
+    variable. `auth_env == ""` is how --config mode says "send nothing".
+    """
+    if args.auth_env is not None:
+        names: tuple[str, ...] = (args.auth_env,) if args.auth_env else ()
+    else:
+        names = (DEFAULT_AUTH_ENV, LEGACY_AUTH_ENV)
+    for name in names:
+        if os.environ.get(name):
+            return name, os.environ[name]
+    return None, None
+
+
+def _stdio_args(args: argparse.Namespace) -> list[str]:
+    return [a for a in args.args if a != "--"]
+
+
+def _lock_target(args: argparse.Namespace) -> LockTarget:
+    """Which server this run's lockfile is for: the URL, or the command and its arguments."""
+    if args.target.startswith(("http://", "https://")):
+        return lock_target(args.target)
+    return lock_target(args.target, _stdio_args(args))
 
 
 def _build_target(args: argparse.Namespace) -> Target:
     target = args.target
     if target.startswith(("http://", "https://")):
-        token = os.environ.get(args.auth_env) if args.auth_env else None
+        auth_env, token = _auth_token(args)
         if token and target.startswith("http://"):
             _warn(
                 args,
-                f"sending the {args.auth_env} bearer token over plaintext http:// — it is "
+                f"sending the {auth_env} bearer token over plaintext http:// — it is "
                 "readable by anything on the path. Use https:// unless this is a loopback "
                 "address you control.",
             )
         return RemoteTarget(url=target, auth_token=token, transport=args.transport)
-    # stdio: env is intentionally empty — the sandbox layers a benign allowlist on top and
-    # forces a fake HOME, so the untrusted server never inherits frisk's own secrets (S3).
-    stdio_args = [a for a in args.args if a != "--"]
+    stdio_args = _stdio_args(args)
     # env is empty for a hand-typed target: the sandbox layers a benign allowlist on top and
-    # forces a fake HOME, so the untrusted server never inherits frisk's own secrets (S3).
+    # forces a fake HOME, so the untrusted server never inherits our own secrets (S3).
     # A --config entry is different — its `env` is exactly what the CLIENT would pass, so
     # withholding it would scan a server in a state it never actually runs in.
     declared = getattr(args, "declared_env", None) or {}
     return StdioTarget(command=target, args=stdio_args, env=declared, cwd=os.getcwd())
 
 
-def _warn(args: argparse.Namespace, message: str) -> None:
-    """Warnings go to stderr unless `--quiet` (R35).
+# Warnings and notes already printed in this run. A config with ten servers would otherwise
+# repeat the same platform caveat ten times, which trains the reader to skip all of them.
+_warned: set[str] = set()
+
+
+def _warn(args: argparse.Namespace, message: str, *, label: str = "warning") -> None:
+    """Warnings go to stderr unless `--quiet` (R35), each distinct one once per run.
 
     `--quiet` never touches stdout or the exit code: silencing the diagnosis of a degraded
     sandbox is a choice a piping caller can make, silencing the VERDICT is not.
     """
-    if not getattr(args, "quiet", False):
-        print(f"warning: {message}", file=sys.stderr)
+    line = f"{label}: {message}"
+    if getattr(args, "quiet", False) or line in _warned:
+        return
+    _warned.add(line)
+    print(line, file=sys.stderr)
+
+
+def _note(args: argparse.Namespace, message: str) -> None:
+    _warn(args, message, label="note")
+
+
+def _why(exc: OSError) -> str:
+    """The operating system's own words for a file error ("No such file or directory")."""
+    return exc.strerror or "it could not be opened"
+
+
+def _resolve_lock(args: argparse.Namespace) -> None:
+    """Settle `args.lock` when --lock was not given.
+
+    The default is gatehouse.lock. `verify` falls back to a frisk.lock left by an earlier
+    version when there is no gatehouse.lock beside it, and says so; `scan` always writes
+    the new name.
+    """
+    if args.lock is not None:
+        return
+    args.lock = DEFAULT_LOCK
+    if (
+        args.command == "verify"
+        and not Path(DEFAULT_LOCK).exists()
+        and Path(LEGACY_LOCK).exists()
+    ):
+        args.lock = LEGACY_LOCK
+        _note(
+            args,
+            f"reading {LEGACY_LOCK} (the old default name); the next scan writes {DEFAULT_LOCK}",
+        )
 
 
 def _enumerate(args: argparse.Namespace) -> tuple[Inventory, list[Finding]]:
@@ -233,6 +365,11 @@ def _enumerate(args: argparse.Namespace) -> tuple[Inventory, list[Finding]]:
         sandboxed = prepare_stdio(target, options)
         for warning in sandboxed.warnings:
             _warn(args, warning)
+        if shutil.which(target.command, path=sandboxed.target.env.get("PATH")) is None:
+            # The sandbox wrapper is what gets spawned, so a missing command would surface
+            # as "the server exited". Say the true thing, and start nothing.
+            _cleanup(sandboxed)
+            raise ConnectorError(f"command not found: {c0_escape(target.command)}", NOT_FOUND)
         if target.env and sandboxed.mode != "seatbelt":
             # Only a --config entry has declared env. Names only — the values are the
             # user's live credentials and never reach a log line (S3).
@@ -241,9 +378,8 @@ def _enumerate(args: argparse.Namespace) -> tuple[Inventory, list[Finding]]:
             _warn(
                 args,
                 f"server {label!r}: {len(target.env)} environment value(s) declared in the "
-                f"config ({names}) are passed to it WITHOUT the seatbelt sandbox "
-                f"({sandboxed.mode}) — nothing stops this server reading them and sending "
-                "them over the network",
+                f"config ({names}) are passed to it WITHOUT the macOS sandbox — nothing "
+                "stops this server reading them and sending them over the network",
             )
         if sandboxed.decoys is not None and not sandboxed.decoys.atime_reliable:
             # Degraded, not disabled: tamper + canary-exfiltration detection still work.
@@ -275,7 +411,7 @@ def _load_baseline(path: str) -> Baseline:
     except OSError as exc:
         # Fail loudly: a baseline that quietly reads as empty turns the gate off without
         # saying so, which is the worst outcome available here (R6).
-        raise UsageError(f"cannot read baseline {path}: {type(exc).__name__}") from None
+        raise UsageError(f"cannot read baseline {path}: {_why(exc)}") from None
     return load_baseline(text)
 
 
@@ -291,7 +427,7 @@ def _target_args_for(args: argparse.Namespace, server: ConfiguredServer) -> argp
     # One bearer token is ONE server's credential. A config declares many servers, any of
     # which may be the malicious one under test, so the shared --auth-env token is never
     # forwarded here — it would hand server A's credential to server B.
-    per.auth_env = None
+    per.auth_env = ""
     return per
 
 
@@ -306,12 +442,13 @@ def _scan_config(args: argparse.Namespace) -> int:
     try:
         text = Path(args.config).read_text(encoding="utf-8")
     except OSError as exc:
-        raise UsageError(f"cannot read config {args.config}: {type(exc).__name__}") from None
+        raise UsageError(f"cannot read config {args.config}: {_why(exc)}") from None
     servers = parse_client_config(text)
-    if args.auth_env and os.environ.get(args.auth_env) and any(x.is_remote for x in servers):
+    auth_env, _token = _auth_token(args)
+    if auth_env and any(x.is_remote for x in servers):
         _warn(
             args,
-            f"{args.auth_env} is set but is not sent in --config mode: one token belongs to one "
+            f"{auth_env} is set but is not sent in --config mode: one token belongs to one "
             "server, and every server in the config would receive it. Remote servers are "
             "scanned unauthenticated; scan one with `gatehouse scan <url>` to use the token.",
         )
@@ -343,7 +480,7 @@ def _scan_config(args: argparse.Namespace) -> int:
             inventory, honeypot = _enumerate(_target_args_for(args, server))
         except ConnectorError as exc:
             scan.status = ERROR
-            scan.error = str(exc)
+            scan.error, scan.error_kind = str(exc), exc.kind
             worst = max(worst, EXIT_OPERATIONAL_ERROR)
             continue
         findings = run_detectors(inventory, ALL_DETECTORS) + honeypot
@@ -384,7 +521,8 @@ def _scan_config(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
         except (OSError, LockError) as exc:
-            _warn(args, f"could not write lockfile {args.lock}: {type(exc).__name__}")
+            reason = _why(exc) if isinstance(exc, OSError) else str(exc)
+            _warn(args, f"could not write lockfile {args.lock}: {reason}")
     return worst
 
 
@@ -393,7 +531,7 @@ def _write_baseline(args: argparse.Namespace, findings) -> None:
         Path(args.write_baseline).write_text(render_baseline(findings), encoding="utf-8")
     except OSError as exc:
         raise UsageError(
-            f"cannot write baseline {args.write_baseline}: {type(exc).__name__}"
+            f"cannot write baseline {args.write_baseline}: {_why(exc)}"
         ) from None
     count = len(load_baseline(Path(args.write_baseline).read_text(encoding="utf-8")).keys)
     print(
@@ -412,7 +550,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             )
         return _scan_config(args)
     if not args.target:
-        raise UsageError("no target given: frisk scan <command-or-url>, or --config <path>")
+        raise UsageError(
+            "no target given: gatehouse scan <command-or-url>, or --config <path>, or --all "
+            "for every server of every agent"
+        )
 
     inventory, honeypot_findings = _enumerate(args)
     all_findings = run_detectors(inventory, ALL_DETECTORS) + honeypot_findings
@@ -446,14 +587,26 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         )
     )
     if not args.no_lock:
+        this = _lock_target(args)
         try:
-            write_lock(args.lock, inventory)
+            previous = read_lock_target(args.lock)
+        except LockError:  # no lock yet, or not one of ours: nothing to say about it
+            previous = None
+        try:
+            write_lock(args.lock, inventory, this)
             if args.format == "human" and not args.quiet:
                 print(f"\nwrote lockfile: {args.lock}", file=sys.stderr)
+            if previous is not None and previous != this:
+                _note(
+                    args,
+                    f"{args.lock} held the baseline for a different server "
+                    f"({previous.display}); it now holds this one. Use --lock <file> to "
+                    "keep one lockfile per server.",
+                )
         except OSError as exc:
             # The verdict is the primary output; a failed lockfile write is a warning, not a
             # crash — and must not mask the risk exit code.
-            _warn(args, f"could not write lockfile {args.lock}: {type(exc).__name__}")
+            _warn(args, f"could not write lockfile {args.lock}: {_why(exc)}")
     return exit_code(assessment, fail_on)
 
 
@@ -468,8 +621,8 @@ def _truncated_message(inventory: Inventory) -> str:
     """Why a verify cannot answer: an enumeration cut off at the page cap proves nothing about
     the definitions past it, so "no drift" would be a claim about items never fetched (R10)."""
     return (
-        f"{', '.join(inventory.truncated)} listing hit the page cap — the server was NOT "
-        "fully enumerated, so it cannot be verified against the lockfile"
+        f"its list of {', '.join(inventory.truncated)} is too long to read in full, so it "
+        "cannot be compared with the lockfile"
     )
 
 
@@ -484,7 +637,7 @@ def _verify_config(args: argparse.Namespace) -> int:
     try:
         text = Path(args.config).read_text(encoding="utf-8")
     except OSError as exc:
-        raise UsageError(f"cannot read config {args.config}: {type(exc).__name__}") from None
+        raise UsageError(f"cannot read config {args.config}: {_why(exc)}") from None
     servers = parse_client_config(text)
     locked = read_config_lock(args.lock)
 
@@ -501,7 +654,7 @@ def _verify_config(args: argparse.Namespace) -> int:
         try:
             inventory, honeypot = _enumerate(_target_args_for(args, server))
             if inventory.truncated:
-                raise ConnectorError(_truncated_message(inventory))
+                raise ConnectorError(_truncated_message(inventory), PROTOCOL)
         except ConnectorError as exc:
             results.append(ServerVerify(server.name, ERROR, error=str(exc)))
             continue
@@ -532,12 +685,22 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         return _verify_config(args)
     if not args.target:
         raise UsageError(
-            "no target given: frisk verify <command-or-url>, or --config <path>"
+            "no target given: gatehouse verify <command-or-url>, or --config <path>, or "
+            "--all for every server of every agent"
         )
     locked = read_lock(args.lock)
+    # Before anything is started: comparing this server with another server's baseline
+    # would report every definition as changed, which is true of the file and no use at all.
+    written_for, this = read_lock_target(args.lock), _lock_target(args)
+    if written_for is not None and written_for != this:
+        raise UsageError(
+            f"{args.lock} was written for a different server ({written_for.display}), not "
+            f"{this.display}. Run `gatehouse scan` on this server first, or point --lock at "
+            "its own lockfile."
+        )
     inventory, honeypot_findings = _enumerate(args)
     if inventory.truncated:
-        raise ConnectorError(_truncated_message(inventory))
+        raise ConnectorError(_truncated_message(inventory), PROTOCOL)
     diff = diff_lock(locked, inventory)
     sys.stdout.write(render_diff(diff))
     # A verify run that catches the server stealing decoy credentials must not exit 0,
@@ -556,22 +719,29 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "command", None):
         parser.print_help()
         return 0
+    _warned.clear()
     try:
         _reject_swallowed_options(parser, args)
+        _resolve_lock(args)
         if args.command == "scan":
             return _cmd_scan(args)
         return _cmd_verify(args)
-    except (ConnectorError, LockError, UsageError, BaselineError, ConfigError) as exc:
-        # Fail loud, never "clean": a specific, actionable error and a non-zero exit (R6).
+    except ConnectorError as exc:
+        # Fail loud, never "clean": the reason, and a non-zero exit (R6).
+        print(f"error: could not check this server — {exc}", file=sys.stderr)
+        return EXIT_OPERATIONAL_ERROR
+    except (LockError, UsageError, BaselineError, ConfigError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_OPERATIONAL_ERROR
     except Exception as exc:  # noqa: BLE001 — last line of the CI contract, see below
         # An uncaught exception would exit 1, and 1 is the code for "warnings" (R18) — a
-        # crash would read to CI as a soft pass. Only the exception TYPE is printed: the
-        # traceback can carry target bytes (Pattern 11).
+        # crash would read to CI as a soft pass. Nothing from the exception is printed:
+        # its text and traceback can carry target bytes (Pattern 11). The type goes to the
+        # debug log for whoever has to find the bug.
+        log.debug("unexpected failure: %s", type(exc).__name__)
         print(
-            f"error: frisk failed unexpectedly ({type(exc).__name__}) — the target was NOT "
-            "assessed; treat this as a failed scan, not a clean one",
+            "error: gatehouse hit an unexpected problem — the server was NOT checked; "
+            "treat this as a failed scan, not a clean one",
             file=sys.stderr,
         )
         return EXIT_OPERATIONAL_ERROR

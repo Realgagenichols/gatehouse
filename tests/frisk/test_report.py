@@ -36,7 +36,7 @@ def test_human_report_contains_verdict_score_and_finding():
     assert "verdict: FAIL" in out
     assert "risk score:" in out
     assert "[HIGH] D1 instruction-injection" in out
-    assert "@ byte 3" in out
+    assert "@ byte" not in out  # offsets are for scripts: JSON and SARIF carry them
 
 
 def test_human_report_clean_run():
@@ -70,6 +70,8 @@ def test_json_report_schema_stable_and_parseable():
     doc = json.loads(render_json(make_inventory(), findings, assess(findings)))
     assert set(doc) == {
         "frisk_version",
+        "gatehouse_version",
+        "definitions",
         "verdict",
         "risk_score",
         "highest_severity",
@@ -102,7 +104,7 @@ def test_redacted_secret_value_never_appears_in_either_format():
     human = render_human(inv, findings, assess(findings))
     machine = render_json(inv, findings, assess(findings))
     assert SENTINEL not in human and SENTINEL not in machine
-    assert "@ byte 7" in human  # location stays actionable
+    assert "tool:t · description" in human  # location stays actionable
 
 
 def test_findings_ordered_most_severe_first():
