@@ -287,7 +287,7 @@ and last results, audit log, backups). Only the suite's setup/uninstall write cl
 - [x] **M1** Consolidation — R1–R6
 - [x] **M2** Component hardening — R10–R24
 - [x] **M3** One-command setup — R30–R39, N1–N3
-- [ ] **M4** UX fixes — R40–R58
+- [x] **M4** UX fixes — R40–R58
 
 ## Out of Scope
 
