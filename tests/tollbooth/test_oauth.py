@@ -311,3 +311,53 @@ class TestProviderFactory:
         assert hasattr(provider.context, "is_token_valid"), (
             "OAuthContext.is_token_valid removed — refresh/validity logic changed"
         )
+
+
+@pytest.mark.regression
+class TestListenerIsBoundBeforeTheBrowserOpens:
+    """CI (macOS runners): the redirect raced the bind. A provider that redirects instantly
+    must find the listener already bound."""
+
+    async def test_redirect_delivered_the_moment_the_browser_opens(self, monkeypatch):
+        from gatehouse.tollbooth import oauth
+
+        port = _free_port()
+        conns = []
+
+        def instant_browser(_url):
+            # The "browser" connects to the redirect target BEFORE open() returns — a
+            # deterministic stand-in for a provider that redirects instantly. If nothing is
+            # listening yet this raises ConnectionRefusedError right here.
+            conn = socket.create_connection(("127.0.0.1", port), timeout=2)
+            conn.sendall(b"GET /callback?code=c0de&state=s1 HTTP/1.0\r\n\r\n")
+            conns.append(conn)
+
+        monkeypatch.setattr(oauth.webbrowser, "open", instant_browser)
+        auth = oauth._LoopbackAuth(port, callback_timeout=3)
+        try:
+            await auth.redirect("https://idp.example/authorize?state=s1&x=1")
+            assert await auth.callback() == ("c0de", "s1")
+        finally:
+            for conn in conns:
+                conn.close()
+
+    async def test_zero_delay_redirect_is_not_lost(self):
+        port = _free_port()
+        _fire(f"http://127.0.0.1:{port}/callback?code=the-code&state=xyz", delay=0)
+        code, _ = await _serve_loopback_callback("xyz", port, timeout=5)
+        assert code == "the-code"
+
+    async def test_port_in_use_fails_before_any_browser_opens(self, monkeypatch):
+        import socket
+
+        from gatehouse.tollbooth import oauth
+
+        opened = []
+        monkeypatch.setattr(oauth.webbrowser, "open", opened.append)
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            auth = oauth._LoopbackAuth(busy.getsockname()[1])
+            with pytest.raises(OAuthFlowError, match="cannot listen"):
+                await auth.redirect("https://idp.example/authorize?state=s1")
+        assert opened == []

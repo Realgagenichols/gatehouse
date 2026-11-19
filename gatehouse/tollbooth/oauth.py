@@ -269,6 +269,84 @@ async def _failclosed_callback() -> tuple[str, str | None]:
     raise FailClosedReauth()
 
 
+class _LoopbackServer:
+    """The redirect listener on `127.0.0.1:<port>/callback`, BOUND ON CONSTRUCTION.
+
+    Binding happens before anything can send the browser to it: the flow binds, then opens
+    the browser. Opening first raced a provider that redirects instantly (already signed in)
+    against the bind — the browser hit a closed port and login timed out (seen on CI).
+    """
+
+    def __init__(self, expected_state: str | None, port: int):
+        result: dict[str, str | None] = {}
+        done = threading.Event()
+        self.result, self.done = result, done
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 (BaseHTTPRequestHandler API)
+                parts = urlsplit(self.path)
+                if parts.path != CALLBACK_PATH:
+                    self._respond(404, "Not found.")
+                    return
+                query = parse_qs(parts.query)
+                code = (query.get("code") or [None])[0]
+                state = (query.get("state") or [None])[0]
+                if not code:
+                    result["error"] = "missing authorization code"
+                elif expected_state is None or state != expected_state:
+                    # Fail closed on a missing/mismatched state — and also when we
+                    # have no expected_state yet (callback before redirect): never
+                    # accept an unverifiable state (CSRF).
+                    result["error"] = "state mismatch (possible CSRF)"
+                else:
+                    result["code"] = code
+                    result["state"] = state
+                if "code" in result:
+                    self._respond(200, "Authentication complete — you may close this tab.")
+                else:
+                    self._respond(400, "Authentication failed — you may close this tab.")
+                done.set()
+
+            def _respond(self, status: int, message: str) -> None:
+                body = message.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass  # never log the request line — it carries code/state
+
+        # Bind 127.0.0.1 ONLY — the redirect must never be reachable off-host.
+        try:
+            self.server = HTTPServer(("127.0.0.1", port), Handler)
+        except OSError as exc:
+            raise OAuthFlowError(
+                f"cannot listen for the OAuth redirect on 127.0.0.1:{port} "
+                f"({type(exc).__name__}); is another login running?"
+            ) from None
+        self.server.timeout = 1.0
+
+    async def wait(self, timeout: float = CALLBACK_TIMEOUT) -> tuple[str, str | None]:
+        """Serve until the redirect arrives (single use) or `timeout` passes."""
+        deadline = time.monotonic() + timeout
+
+        def _serve() -> None:
+            try:
+                while not self.done.is_set() and time.monotonic() < deadline:
+                    self.server.handle_request()  # returns after 1s if idle
+            finally:
+                self.server.server_close()
+
+        await anyio.to_thread.run_sync(_serve)
+        if "code" in self.result:
+            return self.result["code"], self.result["state"]
+        raise OAuthFlowError(
+            self.result.get("error") or "timed out waiting for the OAuth redirect"
+        )
+
+
 async def _serve_loopback_callback(
     expected_state: str | None, port: int, timeout: float = CALLBACK_TIMEOUT
 ) -> tuple[str, str | None]:
@@ -276,62 +354,10 @@ async def _serve_loopback_callback(
 
     Validates `state` against `expected_state` (CSRF) and returns
     `(code, state)`. Raises `OAuthFlowError` on a state mismatch, a missing
-    code, or a timeout — never echoing the code in the message.
+    code, or a timeout — never echoing the code in the message. The socket is
+    bound before this coroutine first yields.
     """
-    result: dict[str, str | None] = {}
-    done = threading.Event()
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 (BaseHTTPRequestHandler API)
-            parts = urlsplit(self.path)
-            if parts.path != CALLBACK_PATH:
-                self._respond(404, "Not found.")
-                return
-            query = parse_qs(parts.query)
-            code = (query.get("code") or [None])[0]
-            state = (query.get("state") or [None])[0]
-            if not code:
-                result["error"] = "missing authorization code"
-            elif expected_state is None or state != expected_state:
-                # Fail closed on a missing/mismatched state — and also when we
-                # have no expected_state yet (callback before redirect): never
-                # accept an unverifiable state (CSRF).
-                result["error"] = "state mismatch (possible CSRF)"
-            else:
-                result["code"] = code
-                result["state"] = state
-            if "code" in result:
-                self._respond(200, "Authentication complete — you may close this tab.")
-            else:
-                self._respond(400, "Authentication failed — you may close this tab.")
-            done.set()
-
-        def _respond(self, status: int, message: str) -> None:
-            body = message.encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args: object) -> None:
-            pass  # never log the request line — it carries code/state
-
-    def _serve() -> None:
-        # Bind 127.0.0.1 ONLY — the redirect must never be reachable off-host.
-        server = HTTPServer(("127.0.0.1", port), Handler)
-        server.timeout = 1.0
-        deadline = time.monotonic() + timeout
-        try:
-            while not done.is_set() and time.monotonic() < deadline:
-                server.handle_request()  # returns after 1s if idle
-        finally:
-            server.server_close()
-
-    await anyio.to_thread.run_sync(_serve)
-    if "code" in result:
-        return result["code"], result["state"]
-    raise OAuthFlowError(result.get("error") or "timed out waiting for the OAuth redirect")
+    return await _LoopbackServer(expected_state, port).wait(timeout)
 
 
 class _LoopbackAuth:
@@ -341,9 +367,11 @@ class _LoopbackAuth:
     parse it during the redirect step so the callback can validate it (CSRF).
     """
 
-    def __init__(self, port: int):
+    def __init__(self, port: int, callback_timeout: float = CALLBACK_TIMEOUT):
         self.port = port
+        self.callback_timeout = callback_timeout
         self.expected_state: str | None = None
+        self._listener: _LoopbackServer | None = None
 
     async def redirect(self, authorization_url: str) -> None:
         parts = urlsplit(authorization_url)
@@ -354,10 +382,14 @@ class _LoopbackAuth:
             parts.scheme,
             parts.hostname or "",
         )
+        # Listen BEFORE the browser can be sent to us (see _LoopbackServer).
+        self._listener = _LoopbackServer(self.expected_state, self.port)
         webbrowser.open(authorization_url)
 
     async def callback(self) -> tuple[str, str | None]:
-        return await _serve_loopback_callback(self.expected_state, self.port)
+        listener = self._listener or _LoopbackServer(self.expected_state, self.port)
+        self._listener = None
+        return await listener.wait(self.callback_timeout)
 
 
 # --- provider factory ------------------------------------------------------
