@@ -1,7 +1,20 @@
-# claude-dlp-guard policy configuration
+# gatehouse read guard (dlpguard) policy configuration
 #
 # Copy this file to ~/.config/gatehouse/dlp-policy.toml and edit to customize.
 # All sections are optional — defaults apply when omitted.
+# ($GATEHOUSE_DLP_CONFIG points the guard at a different file.)
+#
+# SECURITY: this file is security-sensitive. Treat it like a shell profile.
+#   - `[rules] enabled = []` switches the read guard off entirely.
+#   - `[rules.extra_dirs]` names directories whose *.py files the guard
+#     imports — that is, executes as you — every time a file is classified.
+#     Anyone who can write this file, or any directory listed there, can run
+#     code on your machine and silence the guard.
+# Keep the file and every extra_dirs directory writable only by you, and never
+# point extra_dirs at a project checkout or any directory an AI agent can
+# edit. When the suite's hook is installed (`gatehouse setup`) it denies agent
+# edits under ~/.config/gatehouse/; a policy stored anywhere else has no such
+# protection.
 #
 # Tier names (RESTRICTED, CONFIDENTIAL, INTERNAL, PUBLIC) are stable enum
 # identifiers. Use them as keys in TOML tables; the display labels can be
@@ -74,9 +87,13 @@ enabled = ["pii", "credentials", "payment_cards", "files", "structure"]
 # Load custom rule packs from these directories. Each directory is scanned
 # for `*.py` files; each file should export a `RULES = [...]` list. Files
 # starting with `_` are skipped.
+#
+# SECURITY: every file in an extra_dirs directory executes as Python on each
+# read (see the note at the top of this file). Leave this unset unless you
+# need custom rules, and keep the directory under ~/.config/gatehouse/.
 
 [rules.extra_dirs]
-# paths = ["~/my-org/dlp-rules/"]
+# paths = ["~/.config/gatehouse/dlp-rules/"]
 
 # ----------------------------------------------------------------------
 # Engine defaults

@@ -8,8 +8,12 @@ packs are enabled, and any extra rule directories to load.
 Policies are loaded from a TOML file. The discovery order is:
 
 1. The explicit ``path`` argument to :func:`load_policy`
-2. The ``DLPGUARD_CONFIG`` environment variable
-3. ``~/.config/dlpguard/policy.toml``
+2. The ``GATEHOUSE_DLP_CONFIG`` environment variable
+3. The ``DLPGUARD_CONFIG`` environment variable (pre-suite name, still honoured)
+4. ``~/.config/gatehouse/dlp-policy.toml``, then ``~/.config/gatehouse/policy.toml``
+
+The policy file is security-sensitive: it can switch rule packs off and its
+``extra_dirs`` are imported as Python on every classification.
 
 Missing files, parse errors, and unknown keys all fall back to the built-in
 defaults — :func:`load_policy` SHALL never raise. Unknown tier names or unknown
@@ -95,6 +99,21 @@ class Policy:
     extra_rule_dirs: list[Path] = field(default_factory=list)
 
 
+CONFIG_ENV_VARS: tuple[str, ...] = ("GATEHOUSE_DLP_CONFIG", "DLPGUARD_CONFIG")
+DEFAULT_POLICY_NAMES: tuple[str, ...] = ("dlp-policy.toml", "policy.toml")
+
+
+def config_dir() -> Path:
+    """The suite's config directory, ``~/.config/gatehouse``."""
+    return Path.home() / ".config" / "gatehouse"
+
+
+def default_policy_path() -> Path:
+    """The policy file that would be loaded with no argument and no env override."""
+    candidates = [config_dir() / name for name in DEFAULT_POLICY_NAMES]
+    return next((p for p in candidates if p.exists()), candidates[0])
+
+
 def _default_policy() -> Policy:
     """Return a fresh :class:`Policy` with all default values."""
     return Policy()
@@ -103,19 +122,16 @@ def _default_policy() -> Policy:
 def load_policy(path: Path | None = None) -> Policy:
     """Load a policy from TOML, or return defaults.
 
-    Lookup order: explicit ``path`` arg, then ``DLPGUARD_CONFIG`` env var,
-    then ``~/.config/dlpguard/policy.toml``.
+    Lookup order: explicit ``path`` arg, then the ``GATEHOUSE_DLP_CONFIG`` env
+    var, then ``DLPGUARD_CONFIG``, then ``~/.config/gatehouse/dlp-policy.toml``.
 
     Missing files and parse errors silently fall back to the default policy
     (a warning is logged on parse error). Unknown keys/tier names log a
     warning but do not stop loading.
     """
     if path is None:
-        env_path = os.environ.get("DLPGUARD_CONFIG")
-        if env_path:
-            path = Path(env_path).expanduser()
-        else:
-            path = Path.home() / ".config" / "dlpguard" / "policy.toml"
+        env_path = next((os.environ[v] for v in CONFIG_ENV_VARS if os.environ.get(v)), None)
+        path = Path(env_path).expanduser() if env_path else default_policy_path()
     else:
         path = Path(path).expanduser()
 

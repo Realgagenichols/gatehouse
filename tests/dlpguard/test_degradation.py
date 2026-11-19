@@ -1,16 +1,21 @@
 """Tests for graceful dependency degradation — R15.
 
-Verifies the hook + engine work correctly when optional third-party
-dependencies (xattr, pdfplumber, tomli/tomllib) are not installed.
-Each test simulates the missing dep via monkeypatch rather than actually
-uninstalling — this lets the dev environment keep all deps for normal
-testing while still exercising the degradation paths.
+Verifies the engine works correctly when optional third-party dependencies
+(pdfplumber, tomli/tomllib) are not installed. Each test simulates the missing
+dep via monkeypatch rather than actually uninstalling — this lets the dev
+environment keep all deps for normal testing while still exercising the
+degradation paths.
 
 R15 scenarios covered:
-1. No xattr installed — classification proceeds, no caching, no exception
-2. No PDF library installed — metadata-only classification, no crash
-3. No tomli/tomllib + no policy.toml — defaults returned, no ImportError
-4. No tomli/tomllib + policy.toml exists — warning logged, defaults returned
+1. No PDF library installed — metadata-only classification, no crash
+2. No tomli/tomllib + no policy.toml — defaults returned, no ImportError
+3. No tomli/tomllib + policy.toml exists — warning logged, defaults returned
+
+The end-to-end "no extras at all" run lives in
+``test_read_guard.py::TestBarePythonDegradation``: it drives ``evaluate_read``
+in a subprocess of the suite's own interpreter with a throwaway HOME. (The old
+version ran the retired hook script under macOS's system Python 3.9 and wrote
+to the real ``~/.claude/logs``.)
 """
 from __future__ import annotations
 
@@ -18,66 +23,6 @@ import logging
 import sys
 
 from gatehouse.dlpguard.core.models import Tier
-
-# --- R15 scenario: No xattr installed ---
-
-class TestEngineWithoutXattr:
-    """R15 scenario "No xattr installed": engine still classifies correctly."""
-
-    def test_engine_classifies_without_xattr(self, monkeypatch, tmp_file):
-        """GIVEN xattr is unavailable, WHEN engine classifies a restricted file,
-        THEN classification proceeds (correct tier) without exception."""
-        from gatehouse.dlpguard.core import engine
-
-        monkeypatch.setattr(engine, "_HAS_XATTR", False)
-        monkeypatch.setattr(engine, "_xattr_mod", None)
-
-        e = engine.ClassificationEngine()
-        # Known-restricted content: SSN pattern with context.
-        path = tmp_file("Employee SSN: 123-45-6789\nSpouse SSN: 987-65-4321\n")
-        result = e.classify_file(path)
-
-        assert result.classification == Tier.RESTRICTED
-        assert result.findings, "Expected at least one finding for SSN content"
-
-    def test_read_xattr_returns_none_without_xattr(self, monkeypatch, tmp_file):
-        """GIVEN xattr is unavailable, WHEN read_xattr() is called,
-        THEN it short-circuits and returns None."""
-        from gatehouse.dlpguard.core import engine
-
-        monkeypatch.setattr(engine, "_HAS_XATTR", False)
-        monkeypatch.setattr(engine, "_xattr_mod", None)
-
-        path = tmp_file("test")
-        assert engine.read_xattr(path) is None
-
-    def test_write_xattr_returns_false_without_xattr(self, monkeypatch, tmp_file):
-        """GIVEN xattr is unavailable, WHEN write_xattr() is called,
-        THEN it short-circuits and returns False."""
-        from gatehouse.dlpguard.core import engine
-
-        monkeypatch.setattr(engine, "_HAS_XATTR", False)
-        monkeypatch.setattr(engine, "_xattr_mod", None)
-
-        path = tmp_file("test")
-        assert engine.write_xattr(path, Tier.RESTRICTED) is False
-
-    def test_classify_file_cached_without_xattr(self, monkeypatch, tmp_file):
-        """GIVEN xattr is unavailable, WHEN classify_file_cached() runs,
-        THEN it falls through to a fresh classification (no cache, no crash)."""
-        from gatehouse.dlpguard.core import engine
-
-        monkeypatch.setattr(engine, "_HAS_XATTR", False)
-        monkeypatch.setattr(engine, "_xattr_mod", None)
-
-        e = engine.ClassificationEngine()
-        path = tmp_file("Plain text with nothing notable.\n")
-        result = e.classify_file_cached(path, use_cache=True, write_tag=True)
-        # Default tier when no rules match.
-        assert result.classification == Tier.CONFIDENTIAL
-        # Did not come from xattr cache.
-        assert result.extraction_method != "xattr_cache"
-
 
 # --- R15 scenario: No tomli/tomllib ---
 
@@ -194,65 +139,3 @@ class TestPdfWithoutPdfplumber:
         # No crash; classification result returned regardless of metadata match.
         assert result is not None
         assert result.extraction_method == "pdf_no_library"
-
-
-# --- R15 end-to-end: hook subprocess on system Python with no extras ---
-
-class TestHookSubprocessOnSystemPython:
-    """End-to-end proof that the hook script runs correctly under bare system
-    Python with NO third-party deps installed. This is the strongest possible
-    R15 regression: it actually invokes the hook the way Claude Code does.
-
-    Skipped on systems without /usr/bin/python3 (typically non-macOS CI).
-    """
-
-    def test_hook_blocks_restricted_file_on_system_python(self, tmp_file):
-        import json
-        import os
-        import shutil
-        import subprocess
-        from pathlib import Path
-
-        import pytest
-
-        system_py = "/usr/bin/python3"
-        if not Path(system_py).exists():
-            pytest.skip("System python3 at /usr/bin/python3 not available")
-
-        path = tmp_file(
-            "Employee SSN: 123-45-6789\nSpouse SSN: 987-65-4321\n",
-            suffix=".csv",
-        )
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        hook_script = repo_root / "gatehouse" / "dlpguard" / "hook.py"
-
-        event = json.dumps({
-            "tool_name": "Read",
-            "tool_input": {"file_path": path},
-            "session_id": "subprocess-test",
-        })
-
-        # Use a clean PYTHONPATH so we get bare system Python — no venv site-packages
-        env = {
-            "PATH": os.environ.get("PATH", ""),
-            "HOME": os.environ.get("HOME", ""),
-            "CLAUDE_PLUGIN_ROOT": str(repo_root),
-        }
-        result = subprocess.run(
-            [system_py, str(hook_script)],
-            input=event,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=15,
-        )
-
-        # On a RESTRICTED file the hook must exit 2
-        assert result.returncode == 2, (
-            f"Expected exit 2, got {result.returncode}. "
-            f"stdout={result.stdout!r} stderr={result.stderr!r}"
-        )
-        assert "RESTRICTED" in result.stderr or "Restricted" in result.stderr
-
-        # Cleanup the override file the hook wrote so this test is idempotent
-        shutil.rmtree("/tmp/dlpguard-overrides", ignore_errors=True)

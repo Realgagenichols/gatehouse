@@ -1,21 +1,33 @@
 """Classification engine — orchestrates rule evaluation against file content."""
 from __future__ import annotations
 
+import bisect
+import contextlib
 import csv
 import io
 import json
 import logging
 import os
 import re
+import signal
+import threading
+import time
 
 from gatehouse.dlpguard.core.config import Policy, load_policy
 from gatehouse.dlpguard.core.extractors import extract_text, get_file_type
+from gatehouse.dlpguard.core.matching import (
+    NOT_SECRET_SUFFIXES,
+    count_term,
+    filename_matches,
+    has_term,
+    is_placeholder,
+    is_source_code,
+    split_identifier,
+)
 from gatehouse.dlpguard.core.models import ClassificationResult, Finding, Tier
 from gatehouse.dlpguard.rules import load_rules
 
 logger = logging.getLogger(__name__)
-
-XATTR_NAME = "org.dlpguard.tier"
 
 DEFAULT_TIER_MAP = {
     "PUBLIC": Tier.PUBLIC,
@@ -26,53 +38,58 @@ DEFAULT_TIER_MAP = {
 
 TIER_LABEL_MAP = {v.label.upper(): v for v in Tier}
 
-try:
-    import xattr as _xattr_mod
-    _HAS_XATTR = True
-except ImportError:
-    _xattr_mod = None
-    _HAS_XATTR = False
+# How far past a CREATE TABLE / INSERT INTO header to look for the column list.
+_SQL_COLUMN_WINDOW = 4000
+_SQL_HEADER = re.compile(r"(?:create\s+table|insert\s+into)\s+\w{1,128}\s*\(")
 
 
-def read_xattr(file_path: str) -> Tier | None:
-    """Read cached classification tier from file xattr. Returns None if not set."""
-    if not _HAS_XATTR:
-        return None
-    try:
-        x = _xattr_mod.xattr(file_path)
-        value = x.get(XATTR_NAME)
-        if value:
-            label = value.decode("utf-8").strip().upper()
-            return TIER_LABEL_MAP.get(label)
-    except Exception:
-        pass
-    return None
+class BudgetExceeded(BaseException):
+    """Raised inside classification when the time budget runs out.
+
+    A ``BaseException`` on purpose: extractors and third-party parsers wrap
+    their work in ``except Exception``, which must not swallow the deadline.
+    It never leaves :meth:`ClassificationEngine.classify_file`.
+    """
 
 
-def write_xattr(file_path: str, tier: Tier) -> bool:
-    """Write classification tier to file xattr. Returns True on success."""
-    if not _HAS_XATTR:
-        return False
-    try:
-        x = _xattr_mod.xattr(file_path)
-        x.set(XATTR_NAME, tier.label.encode("utf-8"))
-        logger.debug("Wrote xattr %s=%s on %s", XATTR_NAME, tier.label, file_path)
-        return True
-    except Exception as e:
-        logger.debug("Failed to write xattr on %s: %s", file_path, e)
-        return False
+class _Budget:
+    """A wall-clock deadline, checked between rules and enforced by SIGALRM.
 
+    The cooperative :meth:`check` covers every thread. On the main thread of a
+    POSIX process (the hook dispatcher) an interval timer also interrupts a
+    single long-running step — a pathological user-supplied regex or a slow
+    document parser — which no between-steps check could stop.
+    """
 
-def clear_xattr(file_path: str) -> bool:
-    """Remove classification xattr from a file. Returns True on success."""
-    if not _HAS_XATTR:
-        return False
-    try:
-        x = _xattr_mod.xattr(file_path)
-        x.remove(XATTR_NAME)
-        return True
-    except Exception:
-        return False
+    def __init__(self, seconds: float | None):
+        self.deadline = None if seconds is None else time.monotonic() + max(seconds, 0.0)
+
+    def check(self) -> None:
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise BudgetExceeded
+
+    @contextlib.contextmanager
+    def enforced(self):
+        self.check()
+        usable = (
+            self.deadline is not None
+            and hasattr(signal, "setitimer")
+            and threading.current_thread() is threading.main_thread()
+        )
+        if not usable:
+            yield
+            return
+
+        def _on_alarm(signum, frame):
+            raise BudgetExceeded
+
+        previous = signal.signal(signal.SIGALRM, _on_alarm)
+        signal.setitimer(signal.ITIMER_REAL, max(self.deadline - time.monotonic(), 0.001))
+        try:
+            yield
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
 
 
 def luhn_check(number: str) -> bool:
@@ -120,101 +137,102 @@ class ClassificationEngine:
 
         self.default_tier = policy.default_tier
 
-    def classify_file_cached(
-        self, file_path: str, use_cache: bool = True, write_tag: bool = True,
+    def classify_file(
+        self, file_path: str, budget_seconds: float | None = None,
     ) -> ClassificationResult:
-        """Classify a file with xattr caching.
+        """Classify a single file from its current content. Never cached.
 
-        If use_cache=True, checks xattr first and returns cached result if available.
-        If write_tag=True, writes classification result to xattr after analysis.
+        ``budget_seconds`` bounds the wall-clock time spent. When it runs out
+        the result carries ``budget_exhausted=True`` and whatever was found so
+        far; with no budget the scan runs to completion.
         """
-        if use_cache:
-            cached_tier = read_xattr(file_path)
-            if cached_tier is not None:
-                logger.info("Using cached classification for %s: %s", file_path, cached_tier.label)
-                return ClassificationResult(
-                    file_path=file_path,
-                    file_type="cached",
-                    file_size=os.path.getsize(file_path) if os.path.exists(file_path) else 0,
-                    classification=cached_tier,
-                    extraction_method="xattr_cache",
-                )
+        logger.debug("Classifying file: %s", file_path)
 
-        result = self.classify_file(file_path)
+        # Rules judge the file the path leads to: a symlink ``notes.txt`` that
+        # points at ``.env`` is an env file.
+        real_path = os.path.realpath(file_path)
 
-        if write_tag:
-            write_xattr(file_path, result.classification)
-
-        return result
-
-    def classify_file(self, file_path: str) -> ClassificationResult:
-        """Classify a single file. Returns a ClassificationResult."""
-        logger.info("Classifying file: %s", file_path)
-
-        # Gather file info
         try:
-            file_size = os.path.getsize(file_path)
+            file_size = os.path.getsize(real_path)
         except OSError as e:
             return ClassificationResult(
                 file_path=file_path,
                 file_type="unknown",
                 file_size=0,
                 classification=self.default_tier,
-                errors=[f"Cannot access file: {e}"],
+                errors=[f"Cannot access file: {type(e).__name__}"],
             )
 
-        file_type = get_file_type(file_path)
-
-        # Extract text
-        text, extraction_method = extract_text(file_path)
-
-        findings: list[Finding] = []
-        errors: list[str] = []
-
-        if extraction_method.startswith("extraction_error"):
-            errors.append(f"Text extraction failed: {extraction_method}")
-        elif extraction_method == "unsupported_format":
-            errors.append("Unsupported file format — classified by metadata only")
-
-        # Run metadata rules (always, regardless of text extraction)
-        findings.extend(self._run_metadata_rules(file_path))
-
-        if text:
-            text_lower = text.lower()
-
-            # Run regex rules
-            findings.extend(self._run_regex_rules(text, text_lower))
-
-            # Run keyword rules
-            findings.extend(self._run_keyword_rules(text_lower))
-
-            # Run structure rules
-            ext = os.path.splitext(file_path)[1].lower()
-            findings.extend(self._run_structure_rules(text, text_lower, ext))
-
-        # Determine final classification
-        classification = max(f.tier for f in findings) if findings else self.default_tier
-
-        logger.info(
-            "Classification result for %s: %s (%d findings)",
-            file_path, classification.label, len(findings),
-        )
-
-        return ClassificationResult(
+        result = ClassificationResult(
             file_path=file_path,
-            file_type=file_type,
+            file_type="unknown",
             file_size=file_size,
-            classification=classification,
-            findings=findings,
-            errors=errors,
-            extraction_method=extraction_method,
+            classification=self.default_tier,
         )
+        budget = _Budget(budget_seconds)
+        try:
+            with budget.enforced():
+                self._scan(file_path, real_path, result, budget)
+        except BudgetExceeded:
+            result.budget_exhausted = True
+            result.errors.append("Time budget exhausted — classification incomplete")
+            logger.warning("Classification budget exhausted for %s", file_path)
 
-    def _run_metadata_rules(self, file_path: str) -> list[Finding]:
-        """Run metadata-based rules against filename and path."""
+        findings = result.findings
+        result.classification = max(f.tier for f in findings) if findings else self.default_tier
+
+        logger.debug(
+            "Classification result for %s: %s (%d findings)",
+            file_path, result.classification.label, len(findings),
+        )
+        return result
+
+    def _scan(
+        self, file_path: str, real_path: str, result: ClassificationResult, budget: _Budget,
+    ) -> None:
+        """Run every rule family, appending to ``result`` as it goes."""
+        findings = result.findings
+
+        # Metadata rules run first: they need no content and survive extraction failure.
+        findings.extend(self._run_metadata_rules(file_path, real_path))
+        budget.check()
+
+        result.file_type = get_file_type(real_path)
+        text, result.extraction_method = extract_text(real_path)
+        budget.check()
+
+        if result.extraction_method.startswith("extraction_error"):
+            result.errors.append(f"Text extraction failed: {result.extraction_method}")
+        elif result.extraction_method == "unsupported_format":
+            result.errors.append("Unsupported file format — classified by metadata only")
+
+        if not text:
+            return
+
+        text_lower = text.lower()
+        self._run_regex_rules(text, text_lower, is_source_code(real_path), budget, findings)
+        self._run_keyword_rules(text_lower, budget, findings)
+        ext = os.path.splitext(real_path)[1].lower()
+        findings.extend(self._run_structure_rules(text, text_lower, ext))
+        budget.check()
+
+    def _run_metadata_rules(self, file_path: str, real_path: str | None = None) -> list[Finding]:
+        """Run filename rules against the name as given and the name it resolves to.
+
+        Only the final path component counts — a directory called ``.env`` or
+        ``credentials`` says nothing about the files inside it — and keywords
+        match whole name parts (see :func:`filename_matches`). Source files and
+        templates (``credentials.py``, ``.env.example``, ``id_rsa.pub``) are
+        judged by their contents alone.
+        """
         findings = []
-        basename = os.path.basename(file_path).lower()
-        full_path_lower = file_path.lower()
+        candidates = {os.path.basename(file_path).lower()}
+        if real_path:
+            candidates.add(os.path.basename(real_path).lower())
+        basenames = sorted(
+            name for name in candidates
+            if not is_source_code(name) and not name.endswith(NOT_SECRET_SUFFIXES)
+        )
 
         for rule in self.rules:
             if rule.rule_type != "metadata":
@@ -223,38 +241,57 @@ class ClassificationEngine:
             if not rule.keywords:
                 continue
 
-            matched = False
-            for keyword in rule.keywords:
-                if keyword in basename or keyword in full_path_lower:
-                    matched = True
-                    break
+            matched = next(
+                (name for name in basenames
+                 if any(filename_matches(name, keyword) for keyword in rule.keywords)),
+                None,
+            )
 
-            if matched:
+            if matched is not None:
                 findings.append(Finding(
                     rule_name=rule.name,
                     tier=rule.tier,
                     description=rule.description,
                     count=1,
-                    context=f"Filename match: {basename}",
+                    context=f"Filename match: {matched}",
                     human_description=rule.human_description,
                 ))
-                logger.debug("Metadata rule matched: %s on %s", rule.name, basename)
+                logger.debug("Metadata rule matched: %s on %s", rule.name, matched)
 
         return findings
 
-    def _run_regex_rules(self, text: str, text_lower: str) -> list[Finding]:
-        """Run regex-based rules against extracted text."""
-        findings = []
+    def _run_regex_rules(
+        self,
+        text: str,
+        text_lower: str,
+        is_code: bool = False,
+        budget: _Budget | None = None,
+        findings: list[Finding] | None = None,
+    ) -> list[Finding]:
+        """Run regex-based rules against extracted text.
+
+        Findings are appended to ``findings`` as each rule completes, so a
+        budget interruption keeps what was already found.
+        """
+        if findings is None:
+            findings = []
+        newline_offsets: list[int] | None = None
 
         for rule in self.rules:
             if rule.rule_type != "regex" or not rule.pattern:
                 continue
+
+            if budget is not None:
+                budget.check()
 
             flags = 0 if rule.case_sensitive else re.IGNORECASE
             matches = list(re.finditer(rule.pattern, text, flags))
 
             if not matches:
                 continue
+
+            if rule.validator is not None:
+                matches = [m for m in matches if rule.validator(m, is_code)]
 
             # Apply Luhn validation for credit card patterns
             if rule.name.startswith("CREDIT_CARD_"):
@@ -281,10 +318,13 @@ class ClassificationEngine:
                 continue
 
             # Build sanitized context (line numbers only, NO matched content)
-            match_lines = set()
-            for m in matches:
-                line_num = text[:m.start()].count("\n") + 1
-                match_lines.add(line_num)
+            # One pass over the text for all rules; counting newlines before
+            # each match was quadratic (1 MB of SSNs took ~15 s).
+            if newline_offsets is None:
+                newline_offsets = [m.start() for m in re.finditer("\n", text)]
+            match_lines = {
+                bisect.bisect_left(newline_offsets, m.start()) + 1 for m in matches
+            }
 
             if len(match_lines) <= 5:
                 line_info = f"Lines: {', '.join(str(ln) for ln in sorted(match_lines))}"
@@ -308,18 +348,27 @@ class ClassificationEngine:
 
         return findings
 
-    def _run_keyword_rules(self, text_lower: str) -> list[Finding]:
-        """Run keyword-based rules against lowercased text."""
-        findings = []
+    def _run_keyword_rules(
+        self,
+        text_lower: str,
+        budget: _Budget | None = None,
+        findings: list[Finding] | None = None,
+    ) -> list[Finding]:
+        """Run keyword-based rules against lowercased text (whole terms only)."""
+        if findings is None:
+            findings = []
 
         for rule in self.rules:
             if rule.rule_type != "keyword" or not rule.keywords:
                 continue
 
+            if budget is not None:
+                budget.check()
+
             match_count = 0
             matched_keywords = []
             for kw in rule.keywords:
-                count = text_lower.count(kw.lower())
+                count = count_term(text_lower, kw)
                 if count > 0:
                     match_count += count
                     matched_keywords.append(kw)
@@ -387,7 +436,7 @@ class ClassificationEngine:
         matched_headers = []
         for header in headers:
             for kw in rule.keywords:
-                if kw in header:
+                if has_term(header, kw):
                     matched_headers.append(header)
                     break
 
@@ -425,9 +474,9 @@ class ClassificationEngine:
 
         matched_keys = []
         for key in all_keys:
-            key_lower = key.lower()
+            key_terms = split_identifier(str(key))
             for kw in rule.keywords:
-                if kw.lower() in key_lower:
+                if has_term(key_terms, split_identifier(kw)):
                     matched_keys.append(key)
                     break
 
@@ -484,19 +533,14 @@ class ClassificationEngine:
             return findings
 
         # Check for secret keys that have non-placeholder values
-        placeholder_patterns = re.compile(
-            r"^(\$\{.*\}|<.*>|\{\{.*\}\}|CHANGE_ME|TODO|xxx+|placeholder|your_.*_here)$",
-            re.IGNORECASE,
-        )
-
         matched_keys = []
         for key in all_keys:
-            key_lower = key.lower()
+            key_lower = str(key).lower()
             for kw in rule.keywords:
                 if kw in key_lower:
                     # Get the value if possible
                     val = self._get_nested_value(data, key)
-                    if val and isinstance(val, str) and not placeholder_patterns.match(val):
+                    if val and isinstance(val, str) and not is_placeholder(val, key=str(key)):
                         matched_keys.append(key)
                     break
 
@@ -540,16 +584,18 @@ class ClassificationEngine:
         if not rule.keywords:
             return findings
 
-        # Look for CREATE TABLE or INSERT INTO with PII column names
-        sql_patterns = re.findall(
-            r"(?:create\s+table|insert\s+into)\s+\w+\s*\(([^)]+)\)",
-            text_lower,
-        )
-
+        # Look for CREATE TABLE or INSERT INTO with PII column names. The
+        # column list is sliced out with str.find over a bounded window rather
+        # than matched with "[^)]+", which rescans to the end of the text from
+        # every unclosed header.
         matched_columns = []
-        for columns_str in sql_patterns:
+        for header in _SQL_HEADER.finditer(text_lower):
+            close = text_lower.find(")", header.end(), header.end() + _SQL_COLUMN_WINDOW)
+            if close <= header.end():
+                continue
+            columns_str = text_lower[header.end():close]
             for kw in rule.keywords:
-                if kw in columns_str:
+                if has_term(columns_str, kw):
                     matched_columns.append(kw)
 
         if matched_columns:
@@ -566,4 +612,4 @@ class ClassificationEngine:
 
     def _has_context(self, text_lower: str, context_keywords: list[str]) -> bool:
         """Check if any of the context keywords appear in the text."""
-        return any(kw.lower() in text_lower for kw in context_keywords)
+        return any(has_term(text_lower, kw) for kw in context_keywords)
