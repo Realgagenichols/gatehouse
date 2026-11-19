@@ -33,7 +33,7 @@ gatehouse report                 # what the firewall saw, and what it would have
 gatehouse mode enforce           # start blocking (and `gatehouse mode observe` to go back)
 gatehouse scan --all             # vet every server, e.g. after installing a new one
 gatehouse verify --all           # has any server changed since it was vetted?
-gatehouse scan --all --accept-changes   # after reviewing a change: make it the new baseline
+gatehouse scan --all --accept-changes cursor/notes   # after reviewing a change: new baseline
 gatehouse uninstall              # remove everything setup added, restore your configs
 ```
 
@@ -41,19 +41,35 @@ A sensible rollout: run a few days in observe mode, read `gatehouse report`, the
 `gatehouse mode enforce`.
 
 A server that changed since it was vetted is reported as **CHANGED** by both `scan --all` and
-`verify --all`, and its old baseline is kept until you accept the change — re-scanning never
-quietly forgets a rug-pull. Servers from a repository's `.mcp.json` are vetted only once you
+`verify --all` — with what its descriptions said before and say now — and its old baseline is
+kept until you accept the change: re-scanning never quietly forgets a rug-pull. A server you add
+to Claude Desktop or Cursor after setup shows as **PARTLY protected** in `status`; run
+`gatehouse setup` again to move it behind the firewall. Servers from a repository's `.mcp.json` are vetted only once you
 have approved them in Claude Code, so running gatehouse inside a cloned repo starts nothing new.
 
 ### When gatehouse asks or blocks
 
-- **"gatehouse read guard: customers.csv looks like restricted data (9× Social Security
-  Numbers …). Allow the agent to read it?"** — answer in Claude Code's prompt. Yes lets that
-  one read through.
-- **"gatehouse: claude/Bash denied by policy rule 'no-pipe-to-shell'"** — a firewall rule (enforce
-  mode). Rules live in `~/.config/gatehouse/claude-code.yaml`; edit it yourself, then
-  `gatehouse gateway validate -c <file>`.
-- **"… is not allowed from the agent"** — self-protection. Do it yourself in a terminal.
+- **The read guard asks before an agent reads a file that holds sensitive values** (SSNs, card
+  numbers, keys — not files that merely *mention* them). Answer in Claude Code's prompt; a yes
+  covers that file for the rest of the session unless it changes. Folders you never want asked
+  about (test fixtures, say) go in `~/.config/gatehouse/dlp-policy.toml`:
+  ```toml
+  [read_guard]
+  allow = ["~/code/myapp/tests/fixtures/**", "*.sample"]
+  ```
+- **A firewall rule blocks or asks** (enforce mode) — the message says which rule and why.
+  Rules live in `~/.config/gatehouse/claude-code.yaml`; edit it yourself, then
+  `gatehouse gateway validate -c ~/.config/gatehouse/claude-code.yaml`. If you edit it into a
+  state that does not load, gatehouse keeps using the last version that did and `status` says so.
+- **Test data blocked from being written** — values like `AKIAIOSFODNN7EXAMPLE`, test card
+  numbers and un-issuable SSNs are never blocked. For your own fixtures, list their folders under
+  `dlp.exempt_paths` in the firewall config. (Exempt paths cover what the agent *writes*; what it
+  *reads* is still masked, so an exempt folder can't become a way to read a copied secret.)
+- **Masked output** — when the firewall masks values in what a tool returns, the agent is told
+  how many, and that the file on disk is unchanged.
+- **"… is not allowed from the agent"** — self-protection. Changes to Claude Code's settings
+  that keep gatehouse's hooks just ask you; ones that would remove them, and any change to
+  gatehouse itself, are yours to make in a terminal.
 
 ## Other commands
 
@@ -66,6 +82,9 @@ have approved them in Claude Code, so running gatehouse inside a cloned repo sta
 
 `gatehouse <command> --help` has every option. Deeper documentation for each component —
 detectors, policy language, DLP patterns, rule packs — is in [`docs/components/`](docs/components/).
+
+To vet a remote MCP server that needs a token, set `GATEHOUSE_AUTH_TOKEN` and run
+`gatehouse scan <url>`.
 
 ## Where things live
 
