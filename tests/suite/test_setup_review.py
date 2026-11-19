@@ -274,3 +274,22 @@ def test_setup_repairs_wiring_to_a_moved_binary(home):
     assert "claude-code     protected" in status.stdout
     hooks = json.loads(settings.read_text())["hooks"]
     assert len(hooks["PreToolUse"]) == 1 and len(hooks["PostToolUse"]) == 1
+
+
+@pytest.mark.regression
+def test_status_says_when_the_firewall_runs_on_its_last_good_config(home):
+    """R49: a hand-edit that breaks the firewall config is caught and visible in status."""
+    gh(home, "setup", "--yes", "--skip-scan")
+    cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
+    # One hook call while the config is good keeps a last-good copy.
+    hook_cmd = json.loads((home / ".claude" / "settings.json").read_text())[
+        "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    subprocess.run(hook_cmd, shell=True, input='{"session_id":"s","tool_name":"Bash",'
+                   '"tool_input":{"command":"ls"}}', capture_output=True, text=True,
+                   env=env_for(home), timeout=60)
+    cfg.write_text(cfg.read_text() + "\nthis: [is: not yaml\n")
+    out = gh(home, "status")
+    assert out.returncode == 1
+    assert "does not load" in out.stdout and "last version that did" in out.stdout
+    assert "mode: observe" in out.stdout  # the mode actually in force, from the good copy
+    assert "Error" not in out.stdout

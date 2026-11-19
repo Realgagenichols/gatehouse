@@ -730,6 +730,14 @@ def wiring(home: Path, env) -> list[Wiring]:
             binary, path = ours[0]
             state.wired, state.config = True, Path(path)
             state.problem = onboard._wiring_problem(binary, Path(path), home)
+            if state.problem and "binary it runs" not in state.problem:
+                # The config does not load — but if the hook is running on its last good copy
+                # the agent IS still protected; status reports that as a health warning (R49).
+                from gatehouse.tollbooth.config import config_health
+
+                with contextlib.suppress(Exception):
+                    if config_health(Path(path))[0] == "using-last-good":
+                        state.problem = None
             if client.kind == "hooks" and state.problem is None:
                 state.problem = hooks_disabled(home, env, Path.cwd())
         out.append(state)
@@ -737,12 +745,34 @@ def wiring(home: Path, env) -> list[Wiring]:
 
 
 def _mode_of(path: Path) -> str:
-    from gatehouse.tollbooth.config import load_config
+    """The mode the firewall is actually running in — from the last good copy when the
+    config itself no longer loads (R49)."""
+    from gatehouse.tollbooth.config import load_config_or_last_good
 
     try:
-        return load_config(path).mode
-    except Exception as exc:  # noqa: BLE001 — status reports, never crashes
-        return f"config error ({type(exc).__name__})"
+        config, _problem = load_config_or_last_good(path)
+        return config.mode
+    except Exception:  # noqa: BLE001 — status reports, never crashes
+        return "unknown (the config does not load)"
+
+
+def _health_line(path: Path, home: Path) -> str | None:
+    """A status line when the firewall config is not simply fine (R49), else None."""
+    from gatehouse.tollbooth.config import config_health
+
+    try:
+        health, why = config_health(path)
+    except Exception:  # noqa: BLE001
+        return None
+    shown = _shown(path, home)
+    if health == "using-last-good":
+        return (f"!! {shown} does not load ({why}); gatehouse is using the last version that "
+                f"did. Fix it, then check with `gatehouse gateway validate -c {shown}`.")
+    if health == "broken":
+        return (f"!! {shown} does not load ({why}) and there is no earlier good copy — "
+                "in enforce mode every tool call is blocked until it is fixed. Check with "
+                f"`gatehouse gateway validate -c {shown}`.")
+    return None
 
 
 def _audit_line(home: Path, configs: list[Path], show) -> str:
@@ -829,6 +859,10 @@ def cmd_status(_args: argparse.Namespace) -> int:
                   + ("run `gatehouse setup`" if outside.route else "see `gatehouse setup`"))
             continue
         print(f"  {s.client:<15} protected ({how}), mode: {mode}")
+        health = _health_line(s.config, home)
+        if health:
+            healthy = False
+            print(f"  {'':<15} {health}")
     print()
     vet_lines, vet_ok = _vet_status(home, env)
     print("\n".join(vet_lines))
@@ -869,9 +903,9 @@ def cmd_mode(args: argparse.Namespace) -> int:
         try:
             if load_config(tmp).mode != args.mode:
                 raise ValueError("mode did not take effect")
-        except Exception as exc:  # noqa: BLE001 — report, change nothing
-            failed.append(f"{s.client}: {s.config} does not load ({type(exc).__name__}) — "
-                          f"check it with `gatehouse gateway validate -c {s.config}`")
+        except Exception:  # noqa: BLE001 — report, change nothing
+            failed.append(f"{s.client}: {_shown(s.config, home)} does not load — "
+                          f"check it with `gatehouse gateway validate -c {_shown(s.config, home)}`")
             os.unlink(tmp)
             continue
         staged.append((s, tmp))

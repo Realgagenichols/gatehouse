@@ -190,9 +190,9 @@ def test_post_delegates_to_firewall_redaction(home):
     cfg = firewall_config(home)
     raw = json.dumps({"session_id": "s1", "tool_name": "mcp__gh__get_file",
                       "tool_input": {}, "tool_response": {"content": [{"type": "text",
-                      "text": "aws_access_key_id = AKIAIOSFODNN7EXAMPLE"}]}})
+                      "text": "aws_access_key_id = AKIAIOSFODNN7REALKEY"}]}})
     out = dispatch.run_post(str(cfg), raw)
-    assert out is not None and "AKIAIOSFODNN7EXAMPLE" not in json.dumps(out)
+    assert out is not None and "AKIAIOSFODNN7REALKEY" not in json.dumps(out)
 
 
 # -- through the installed binary ---------------------------------------------------------
@@ -323,3 +323,35 @@ def test_an_allow_listed_path_does_not_ask(home, tmp_path):
     (home / ".config" / "gatehouse" / "dlp-policy.toml").write_text(
         '[read_guard]\nallow = ["tests/fixtures/**"]\n')
     assert pre(home, cfg, "Read", file_path=str(secret)) is None
+
+
+@pytest.mark.regression
+def test_report_counts_read_guard_asks_and_self_protection_blocks(home, tmp_path, capsys):
+    """R54: the UX review found report silent about what the user actually experienced."""
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    cfg = firewall_config(home, "observe")
+    pre(home, cfg, "Read", file_path=str(secret))
+    pre(home, cfg, "Edit", file_path=str(cfg), old_string="a", new_string="b")
+    pre(home, cfg, "Bash", command="gatehouse mode observe")
+    from gatehouse.cli import main
+
+    assert main(["report", "--log", str(home / ".config" / "gatehouse" / "audit.jsonl")]) == 0
+    out = capsys.readouterr().out
+    assert "asked ×1" in out and "×2" in out, out
+    audit = (home / ".config" / "gatehouse" / "audit.jsonl").read_text()
+    assert "123-45-678" not in audit and str(secret) not in audit
+
+
+@pytest.mark.regression
+def test_when_the_firewall_and_read_guard_both_ask_the_user_sees_both(home, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("STRIPE_SECRET=sk_live_" + "a1B2c3D4e5F6g7H8i9J0kLmN" + "\n")
+    out = pre(home, firewall_config(home, "enforce", rules="""
+    - name: credential-file-read
+      action: require-approval
+      server: claude
+      tool: Read"""), "Read", file_path=str(env_file))
+    assert decision(out) == "ask"
+    why = reason(out)
+    assert why.index("read guard") < why.index("credential-file-read"), why

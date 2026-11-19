@@ -157,8 +157,8 @@ def _redaction_context(tool_name: str, before: object, after: object, config_hin
             f"gatehouse masked {describe_counts(counts)} in this result before you saw "
             f"it (shown as {marker}). The file on disk is unchanged and still holds the "
             "real values: never write a marker into a file, and an edit that quotes a "
-            "masked line will not match. If that stops your task, tell the user: they "
-            "can exempt test data in gatehouse's settings. Do not change those yourself."
+            "masked line will not match. If that stops your task, tell the user which "
+            "file and line: they can make that edit themselves."
         )
     return (
         f"gatehouse masked {describe_counts(counts)} in this result before you saw it "

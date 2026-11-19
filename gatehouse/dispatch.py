@@ -69,8 +69,8 @@ def _firewall_failed(kind: str, config_path: str, exc: BaseException) -> dict | 
     log.error("gatehouse firewall %s hook failed: %s", kind, type(exc).__name__)
     if _firewall_mode(config_path) == "observe":
         return None
-    reason = (f"gatehouse: the firewall failed ({type(exc).__name__}) and is in enforce mode, so "
-              "the call is blocked. Run `gatehouse status` to diagnose.")
+    reason = ("gatehouse could not check this call because of an internal error, and it is in "
+              "enforce mode, so the call was blocked. Run `gatehouse status` in a terminal.")
     if kind == "pre":
         return _decision_output("deny", reason)
     return {"decision": "block", "reason": reason}
@@ -188,6 +188,19 @@ def _read_guard(event: Mapping[str, object], home: Path,
     )
 
 
+def _audit_decision(config_path: str, event: Mapping[str, object], stage: str,
+                    verdict: selfprotect.Verdict) -> None:
+    """Record the suite's own answer in the audit log, so `gatehouse report` counts read-guard
+    asks and self-protection blocks (the firewall's record of the same call says allow)."""
+    from gatehouse.tollbooth.hook import record_suite_decision
+
+    reason_id = "settings-file" if "settings" in verdict.reason else (
+        "gatehouse-config" if stage == "self-protection" else "sensitive-file")
+    record_suite_decision(config_path, dict(event),
+                          stage="self-protection" if stage == "self-protection" else "read-guard",
+                          decision=verdict.decision, reason_id=reason_id)
+
+
 def _stage(name: str, fn, *args) -> selfprotect.Verdict | None:
     try:
         return fn(*args)
@@ -208,6 +221,7 @@ def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> d
             verdict = _stage(name, fn, *args)
             if verdict is not None:
                 ours.append(verdict)
+                _stage("audit", _audit_decision, config_path, event, name, verdict)
 
     try:
         firewall = _firewall("pre", config_path, raw)
@@ -218,9 +232,14 @@ def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> d
     if isinstance(firewall, dict):
         fw_decision = (firewall.get("hookSpecificOutput") or {}).get("permissionDecision")
     worst = max(ours, key=lambda v: _SEVERITY[v.decision], default=None)
-    if worst is None or _SEVERITY.get(fw_decision, -1) >= _SEVERITY[worst.decision]:
-        return firewall  # the firewall's own answer is at least as severe: keep its wording
+    if worst is None or _SEVERITY.get(fw_decision, -1) > _SEVERITY[worst.decision]:
+        return firewall  # the firewall's answer is more severe: keep its wording
     reasons = [v.reason for v in ours if v.decision == worst.decision]
+    if fw_decision == worst.decision:
+        # Same answer from both (e.g. reading `.env` asks twice): show the user both reasons,
+        # the more specific one — what the file contains — first.
+        reasons.append((firewall.get("hookSpecificOutput") or {}).get(
+            "permissionDecisionReason", ""))
     output = _decision_output(worst.decision, " ".join(reasons))
     if isinstance(firewall, dict) and isinstance(firewall.get("systemMessage"), str):
         output["systemMessage"] = firewall["systemMessage"]  # e.g. observe-mode health notice

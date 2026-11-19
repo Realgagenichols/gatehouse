@@ -653,10 +653,11 @@ class DlpResultInterceptor:
         return self.overrides.get(pattern_id, "redact")
 
     def check_result(self, call: ToolCall, content: str) -> ResultEdit:
-        # Suite R44: only what a Read of an exempt file returns. Other tools'
-        # results are still masked, whatever path they name.
-        if call.tool == "Read" and path_is_exempt(call, self.exempt_paths):
-            return ResultEdit(content=content)
+        # dlp.exempt_paths deliberately does NOT apply here: it lets the agent WRITE test
+        # data, but an exempt folder must not become a way to read a secret unmasked
+        # (`cp ~/.aws/credentials tests/fixtures/x; Read tests/fixtures/x`). Reads of
+        # exempt files are masked like any other, with the notice that the file on disk
+        # is unchanged.
         detections = scan(content)
         blocked = sorted(
             {d.pattern_id for d in detections if self._action(d.pattern_id) == "block"}

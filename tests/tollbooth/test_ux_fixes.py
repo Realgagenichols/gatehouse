@@ -365,12 +365,13 @@ class TestExemptPaths:
         assert hook("pre", config, pre(tool, inside)) is None
         assert decision(hook("pre", config, pre(tool, outside))) == "deny"
 
-    def test_read_result_on_an_exempt_path_is_not_redacted(self, home):
+    @pytest.mark.regression
+    def test_an_exempt_path_never_launders_a_read(self, home):
+        """Orchestrator review: exempting Read results let `cp secret tests/fixtures/x`
+        followed by a Read return the secret unmasked. Exempt paths cover writes only."""
         config, _ = write_config(home, self.BODY)
         inside = {"file_path": str(home / "proj/tests/fixtures/people.csv")}
-        outside = {"file_path": str(home / "proj/src/people.csv")}
-        assert hook("post", config, post("Read", inside, self.SECRET)) is None
-        out = hook("post", config, post("Read", outside, self.SECRET))
+        out = hook("post", config, post("Read", inside, self.SECRET))
         assert REAL_SSN not in out["hookSpecificOutput"]["updatedToolOutput"]
 
     @pytest.mark.parametrize(("path", "exempt"), [
@@ -389,7 +390,7 @@ class TestExemptPaths:
         out = hook("pre", config, pre("Write", {"file_path": path, "content": self.SECRET}))
         assert (out is None) is exempt
 
-    def test_only_a_reads_result_is_exempt(self, home):
+    def test_no_tool_result_is_exempt(self, home):
         config, _ = write_config(home, self.BODY)
         inside = {"file_path": str(home / "proj/tests/fixtures/people.csv")}
         out = hook("post", config, post("Edit", inside, self.SECRET))
@@ -431,8 +432,7 @@ class TestRedactionContext:
             "before you saw it (shown as [REDACTED-IN-TRANSIT:…]). The file on disk is "
             "unchanged and still holds the real values: never write a marker into a file, "
             "and an edit that quotes a masked line will not match. If that stops your task, "
-            "tell the user: they can exempt test data in gatehouse's settings. Do not change "
-            "those yourself."
+            "tell the user which file and line: they can make that edit themselves."
         )
 
     def test_bash_redaction_keeps_the_output_shape_and_adds_context(self, home):

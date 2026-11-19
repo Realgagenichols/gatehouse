@@ -88,7 +88,9 @@ def _dlpguard(argv: list[str]) -> int:
 
 def _gateway(argv: list[str]) -> int:
     if argv and argv[0] in ("-h", "--help"):
-        print(GATEWAY_USAGE)
+        from gatehouse.tollbooth.main import gateway_usage
+
+        print(gateway_usage())
         return 0
     if not argv or argv[0] not in GATEWAY_VERBS:
         print(GATEWAY_USAGE, file=sys.stderr)
