@@ -89,6 +89,12 @@ def _gateway(argv: list[str]) -> int:
     return _tollbooth(argv, prog="gatehouse gateway")
 
 
+def _hook(argv: list[str]) -> int:
+    from gatehouse.dispatch import main
+
+    return _call(lambda: main(argv))
+
+
 ROUTES: dict[str, Callable[[list[str]], int]] = {
     "scan": lambda a: _frisk(["scan", *a]),
     "verify": lambda a: _frisk(["verify", *a]),
@@ -96,7 +102,7 @@ ROUTES: dict[str, Callable[[list[str]], int]] = {
     "audit": lambda a: _tollbooth(["audit", *a]),
     "report": lambda a: _tollbooth(["report", *a]),
     "classify": _dlpguard,
-    "hook": lambda a: _tollbooth(["hook", *a]),
+    "hook": _hook,
 }
 
 
