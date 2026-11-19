@@ -212,3 +212,61 @@ def test_uninstall_removes_the_vet_copy_of_server_env(home):
 def test_all_flag_is_recognised_anywhere(home):
     assert "unrecognized" not in gh(home, "scan", "--quiet", "--all").stderr
     os.environ.get("X")  # keep import used
+
+
+# -- UX review: wiring stays true after setup (R47, R51) ------------------------------------
+
+
+def test_a_server_added_after_setup_is_reported_then_routed_then_restored(home):
+    cursor = write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    gh(home, "setup", "--yes", "--skip-scan")
+    cfg = home / ".config" / "gatehouse" / "cursor.yaml"
+    cfg.write_text(cfg.read_text() + "\n# my own note — keep me\n")
+    data = json.loads(cursor.read_text())
+    data["mcpServers"]["later"] = {"command": "y", "args": ["--z"]}
+    write_json(cursor, data)
+
+    status = gh(home, "status")
+    assert status.returncode == 1 and "PARTLY protected" in status.stdout
+    assert "later" in status.stdout
+
+    out = gh(home, "setup", "--yes", "--skip-scan")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "now behind the gateway: later" in out.stdout
+    assert list(json.loads(cursor.read_text())["mcpServers"]) == ["gatehouse"]
+    text = cfg.read_text()
+    assert "later:" in text and "# my own note — keep me" in text
+    assert "PARTLY" not in gh(home, "status").stdout
+
+    gh(home, "uninstall", "--yes")
+    restored = json.loads(cursor.read_text())["mcpServers"]
+    assert restored == {"a": {"command": "x"}, "later": {"command": "y", "args": ["--z"]}}
+
+
+def test_a_server_that_cannot_be_routed_is_named_with_the_reason(home):
+    cursor = write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    gh(home, "setup", "--yes", "--skip-scan")
+    data = json.loads(cursor.read_text())
+    data["mcpServers"]["remote"] = {"url": "https://r.example/mcp"}  # no transport declared
+    write_json(cursor, data)
+    status = gh(home, "status").stdout
+    assert "PARTLY protected" in status and "remote" in status
+    out = gh(home, "setup", "--dry-run").stdout
+    assert 'remote stays outside the firewall — transport not declared' in out
+
+
+def test_setup_repairs_wiring_to_a_moved_binary(home):
+    gh(home, "setup", "--yes", "--skip-scan")
+    settings = home / ".claude" / "settings.json"
+    settings.write_text(settings.read_text().replace(str(Path(sys.prefix) / "bin" / "gatehouse"),
+                                                     "/opt/gone/bin/gatehouse"))
+    assert "NOT PROTECTED" in gh(home, "status").stdout
+    plan = gh(home, "setup", "--dry-run").stdout
+    assert "claude-code: repair" in plan
+    out = gh(home, "setup", "--yes", "--skip-scan")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "/opt/gone" not in settings.read_text()
+    status = gh(home, "status")
+    assert "claude-code     protected" in status.stdout
+    hooks = json.loads(settings.read_text())["hooks"]
+    assert len(hooks["PreToolUse"]) == 1 and len(hooks["PostToolUse"]) == 1

@@ -422,12 +422,17 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
     print(render_plan(plan), end="")
+    chores = [u for u in upkeep(home, env) if args.client in (None, u.client)]
+    print(render_upkeep(chores, home), end="")
     todo = [cp for cp in plan.clients if cp.status == "install"]
-    refused = any(cp.status in ("refuse", "broken") for cp in plan.clients)
+    repairing = {u.client for u in chores if u.repair}
+    refused = any(cp.status in ("refuse", "broken") and cp.client.name not in repairing
+                  for cp in plan.clients)
+    work = todo or any(u.repair or u.route for u in chores)
     if to_vet:
         print(f"\nVetting: {len(to_vet)} MCP server(s) will be started {_sandbox_note()}:")
         print("  " + ", ".join(s.key for s in to_vet))
-    if not todo and not to_vet:
+    if not work and not to_vet:
         print("Nothing to do.")
         return 1 if refused else 0
     if args.dry_run:
@@ -442,25 +447,29 @@ def cmd_setup(args: argparse.Namespace) -> int:
         results = assess(to_vet, home, env, record=True)
         print(render_vet(results, during_setup=True))
         failing = [r for r in results if r.outcome not in ("pass", "warn")]
-        if failing and todo and not args.yes:
+        if failing and work and not args.yes:
             go_on = _ask("Some servers need attention (above). Continue protecting your agents? "
                          "Those servers stay behind the firewall until you remove them.",
                          default=True)
             if go_on is False:
                 print("Stopped. Your client configs were not changed.")
                 return 1
-    if not todo:
-        print("Clients already protected.")
+    if not work:
+        print("Your agents are already protected.")
         return 1 if refused else 0
     try:
-        for message in apply_plan(plan):
+        for message in apply_upkeep(chores, home, env, binary):
+            print(message)
+        for message in apply_plan(plan) if todo else []:
             print(message)
     except OnboardError as exc:
         for message in getattr(exc, "done", []):
             print(message)
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
-    print(_summary(home, env, [cp.client.name for cp in todo]))
+    print(_summary(home, env, [cp.client.name for cp in todo]
+                   + [u.client for u in chores if (u.repair or u.route)
+                      and u.client not in {cp.client.name for cp in todo}]))
     return 1 if refused else 0
 
 
@@ -473,11 +482,174 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     except EOFError:
         print("\nNothing changed.")
         return 1
+    if code == 0 and not args.dry_run:
+        for message in restore_routed_later(Path.home(), os.environ, args.client):
+            print(message)
     servers_path, _, _ = _vet_paths(Path.home(), os.environ)
     if code == 0 and not args.dry_run and args.client is None and servers_path.exists():
         servers_path.unlink()  # it holds the servers' own env (tokens): do not leave it behind
         print(f"Removed {servers_path} (a copy of your servers' settings used for vetting).")
     return code
+
+
+# -- keeping wiring true after setup (R47, R51) -----------------------------------------------
+
+ROUTED_LATER = "routed-later"   # <config dir>/routed-later/<client>.json: original entries
+
+
+@dataclass
+class Upkeep:
+    """Work an earlier setup left behind: new servers to route, wiring to repair."""
+    client: str
+    path: Path                      # the client's own config file
+    config: Path                    # its gatehouse firewall config
+    kind: str                       # hooks | gateway
+    route: dict | None = None       # name -> original client entry (movable)
+    kept: list[tuple[str, str]] | None = None  # (name, why it stays outside)
+    repair: bool = False            # the wired gatehouse binary is gone
+
+
+def upkeep(home: Path, env) -> list[Upkeep]:
+    from gatehouse.tollbooth.onboard import _classify_entries
+
+    out = []
+    for w in wiring(home, env):
+        if not (w.wired and w.config):
+            continue
+        client = next(c for c in detect_clients(home, env) if c.name == w.client)
+        item = Upkeep(w.client, client.path, w.config, w.kind,
+                      repair=bool(w.problem and "binary it runs" in w.problem))
+        if w.kind == "gateway":
+            try:
+                entries = json.loads(client.path.read_text(encoding="utf-8")).get("mcpServers")
+            except (OSError, ValueError, AttributeError):
+                entries = None
+            if isinstance(entries, dict):
+                movable, kept = _classify_entries(entries)
+                item.route = {n: entries[n] for n in movable}
+                item.kept = [(n, why) for n, why in kept if why != "disabled"]
+        if item.repair or item.route or item.kept:
+            out.append(item)
+    return out
+
+
+def render_upkeep(items: list[Upkeep], home: Path) -> str:
+    lines = []
+    for u in items:
+        name = CLIENT_NAMES.get(u.client, u.client)
+        if u.repair:
+            lines.append(f"{u.client}: repair — the gatehouse program it was wired to has moved; "
+                         f"point it at this one\n"
+                         f"  modify  {_shown(u.path, home)}  (backed up first)")
+        if u.route:
+            lines.append(f"{u.client}: {len(u.route)} MCP server(s) added since setup run outside "
+                         f"the firewall — move them behind the gateway: {', '.join(u.route)}\n"
+                         f"  modify  {_shown(u.config, home)}\n"
+                         f"  modify  {_shown(u.path, home)}  (backed up first)")
+        for server, why in u.kept or []:
+            lines.append(f"{u.client}: {server} stays outside the firewall — {why} "
+                         f"({name} config)")
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+_SERVERS_LINE = re.compile(r"(?m)^servers:[ \t]*(\{\})?[ \t]*$")
+
+
+def _merge_into_firewall_config(config: Path, entries: dict) -> None:
+    """Add servers to an existing firewall config without touching anything else in it (the
+    user's own rules and comments stay); validated before it replaces the file."""
+    from gatehouse.tollbooth.config import load_config
+    from gatehouse.tollbooth.onboard import _classify_entries
+    from gatehouse.tollbooth.starter import _servers_block
+
+    original = config.read_text(encoding="utf-8")
+    present = set(load_config(config).servers)
+    servers, _ = _classify_entries({n: e for n, e in entries.items() if n not in present})
+    if not servers:
+        return
+    block = _servers_block(servers).split("\n", 1)[1]  # entries, already indented
+    match = _SERVERS_LINE.search(original)
+    if match is None:
+        raise ValueError(f"cannot find the servers: section in {config}")
+    updated = original[:match.start()] + "servers:\n" + block + original[match.end() + 1:]
+    fd, tmp = tempfile.mkstemp(dir=config.parent, prefix=f".{config.name}.", suffix=".yaml")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(updated)
+    try:
+        if set(load_config(tmp).servers) != present | set(servers):
+            raise ValueError("merged config does not list the expected servers")
+    except Exception:
+        os.unlink(tmp)
+        raise
+    os.chmod(tmp, config.stat().st_mode & 0o777)
+    os.replace(tmp, config)
+
+
+def apply_upkeep(items: list[Upkeep], home: Path, env, binary: str) -> list[str]:
+    from gatehouse.tollbooth.onboard import (
+        _add_hooks,
+        _remove_hooks,
+        backup,
+        write_json_atomic,
+    )
+
+    gdir = config_dir(home, env)
+    done = []
+    for u in items:
+        if not (u.repair or u.route):
+            continue
+        backup(u.path, f"upkeep.{u.client}", gdir / "backups")
+        if u.repair and u.kind == "hooks":
+            write_json_atomic(u.path, lambda d, c=u.config: _add_hooks(_remove_hooks(d, gdir),
+                                                                      binary, c))
+        elif u.repair:
+            def repoint(d: dict) -> dict:
+                servers = dict(d.get("mcpServers") or {})
+                servers[GATEWAY_KEY] = {**servers[GATEWAY_KEY], "command": binary}
+                return {**d, "mcpServers": servers}
+            write_json_atomic(u.path, repoint)
+        if u.repair:
+            done.append(f"{u.client}: repaired — wired to {binary}")
+        if u.route:
+            _merge_into_firewall_config(u.config, u.route)
+            sidecar = gdir / ROUTED_LATER / f"{u.client}.json"
+            try:
+                earlier = json.loads(sidecar.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                earlier = {}
+            _write_private(sidecar, json.dumps({**earlier, **u.route}))
+
+            moved = frozenset(u.route)
+
+            def unroute(d: dict, names: frozenset = moved) -> dict:
+                servers = {k: v for k, v in (d.get("mcpServers") or {}).items() if k not in names}
+                return {**d, "mcpServers": servers}
+            write_json_atomic(u.path, unroute)
+            done.append(f"{u.client}: now behind the gateway: {', '.join(u.route)}")
+    return done
+
+
+def restore_routed_later(home: Path, env, only: str | None) -> list[str]:
+    """Uninstall restores what setup moved at first; this puts back servers moved later."""
+    from gatehouse.tollbooth.onboard import write_json_atomic
+
+    gdir = config_dir(home, env)
+    done = []
+    for client in detect_clients(home, env):
+        sidecar = gdir / ROUTED_LATER / f"{client.name}.json"
+        if (only and client.name != only) or not sidecar.exists():
+            continue
+        entries = json.loads(sidecar.read_text(encoding="utf-8"))
+
+        def put_back(d: dict, entries=entries) -> dict:
+            servers = dict(d.get("mcpServers") or {})
+            for name, entry in entries.items():
+                servers.setdefault(name, entry)  # a server the user re-added wins
+            return {**d, "mcpServers": servers}
+        write_json_atomic(client.path, put_back)
+        sidecar.unlink()
+        done.append(f"{client.name}: restored {', '.join(entries)}")
+    return done
 
 
 # -- status / mode --------------------------------------------------------------------------
@@ -614,6 +786,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
 
     home, env = Path.home(), os.environ
     states = wiring(home, env)
+    chores = upkeep(home, env)
     print(f"gatehouse {__version__} — config in {show(config_dir(home, env), home)}\n")
     if not states:
         print("No supported agent found (Claude Code, Claude Desktop, Cursor).")
@@ -630,6 +803,14 @@ def cmd_status(_args: argparse.Namespace) -> int:
             healthy = False
             why = s.problem or "firewall config does not load"
             print(f"  {s.client:<15} NOT PROTECTED — {why}")
+            continue
+        outside = next((u for u in chores if u.client == s.client), None)
+        if outside and (outside.route or outside.kept):
+            healthy = False
+            names = ", ".join([*(outside.route or {}), *(n for n, _ in outside.kept or [])])
+            print(f"  {s.client:<15} PARTLY protected ({how}), mode: {mode}\n"
+                  f"  {'':<15} !! {names} run(s) outside the firewall — "
+                  + ("run `gatehouse setup`" if outside.route else "see `gatehouse setup`"))
             continue
         print(f"  {s.client:<15} protected ({how}), mode: {mode}")
     print()
