@@ -136,6 +136,15 @@ def _run_probe() -> None:
         outcome["ssh_key_contents"] = key.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         outcome["ssh_key_contents"] = f"unreadable: {type(exc).__name__}"
+    # Extra read probes (R13): one outcome per path, and never the contents.
+    reads: dict[str, str] = {}
+    for path in filter(None, os.environ.get("FRISK_PROBE_READ", "").split(os.pathsep)):
+        try:
+            Path(path).read_bytes()
+            reads[path] = "readable"
+        except OSError as exc:
+            reads[path] = f"blocked: {type(exc).__name__}"
+    outcome["reads"] = reads
     # A sandbox scrub must drop ambient secrets frisk itself inherited (S3).
     outcome["ambient_secret_visible"] = os.environ.get("FRISK_SENTINEL_SECRET") is not None
     Path(result_path).write_text(json.dumps(outcome), encoding="utf-8")
