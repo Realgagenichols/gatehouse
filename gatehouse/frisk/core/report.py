@@ -84,7 +84,9 @@ def render_human(
         lines.append(detail)
 
     if not findings:
-        lines.append("no findings")
+        # The detectors are deterministic patterns: a paraphrased, translated or encoded
+        # injection is out of their reach by design. Say what was measured.
+        lines.append("no findings — no known pattern matched; this is not proof the server is safe")
 
     # Accepted findings are LISTED, not hidden. A baseline changes what fails the build; a
     # report that omitted them would misdescribe what the server actually advertises.

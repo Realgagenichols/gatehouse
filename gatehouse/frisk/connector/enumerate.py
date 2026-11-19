@@ -9,6 +9,14 @@ from gatehouse.frisk.connector.target import RemoteTarget, StdioTarget, Target
 from gatehouse.frisk.core import ingest
 from gatehouse.frisk.core.models import Inventory, Item
 
+# Page cap per list kind (R10). MCP lists are paginated by an opaque server-chosen
+# `nextCursor`, so a hostile server can hand out cursors forever; the cap is what ends that.
+# 100 pages is far above anything honest (SDK servers page at 50–100 items, so this is
+# thousands of definitions) and small enough to finish inside the wall-clock timeout.
+# Reaching it is never silent: the kind is recorded in `Inventory.truncated`, which D7
+# turns into a HIGH finding.
+MAX_PAGES = 100
+
 
 class ConnectorError(Exception):
     """A connection or enumeration failure. Its message is safe to print: it names the phase
@@ -67,17 +75,38 @@ async def _enumerate_inner(target: Target) -> Inventory:
 
         caps = init.capabilities
         items: list[Item] = []
-        if getattr(caps, "tools", None) is not None:
-            result = await _guard(session.list_tools(), "list tools", target)
-            items.extend(_tool_item(t) for t in result.tools)
-        if getattr(caps, "resources", None) is not None:
-            result = await _guard(session.list_resources(), "list resources", target)
-            items.extend(_resource_item(r) for r in result.resources)
-        if getattr(caps, "prompts", None) is not None:
-            result = await _guard(session.list_prompts(), "list prompts", target)
-            items.extend(_prompt_item(p) for p in result.prompts)
+        truncated: list[str] = []
+        for kind, list_page, convert in (
+            ("tools", session.list_tools, _tool_item),
+            ("resources", session.list_resources, _resource_item),
+            ("prompts", session.list_prompts, _prompt_item),
+        ):
+            if getattr(caps, kind, None) is None:
+                continue
+            entries, complete = await _list_all(list_page, kind, target)
+            items.extend(convert(entry) for entry in entries)
+            if not complete:
+                truncated.append(kind)
 
-        return Inventory(items=items, server_info=_server_info(init))
+        return Inventory(items=items, server_info=_server_info(init), truncated=truncated)
+
+
+async def _list_all(list_page: Any, kind: str, target: Target) -> tuple[list[Any], bool]:
+    """Follow `nextCursor` until the server stops sending one, or MAX_PAGES (R10).
+
+    Returns the entries and whether the listing is COMPLETE. Stopping at page 1 left every
+    later definition unscanned and unlocked — the cheapest full bypass there was: put the
+    payload on page 2.
+    """
+    entries: list[Any] = []
+    cursor: str | None = None
+    for _ in range(MAX_PAGES):
+        result = await _guard(list_page(cursor), f"list {kind}", target)
+        entries.extend(getattr(result, kind))
+        cursor = getattr(result, "nextCursor", None)
+        if not cursor:
+            return entries, True
+    return entries, False
 
 
 async def _guard(coro: Any, phase: str, target: Target) -> Any:

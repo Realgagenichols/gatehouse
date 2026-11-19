@@ -179,6 +179,9 @@ frisk verify npx -y @acme/weather-mcp
 
 # Vet every server your client is configured to use, in one pass
 frisk scan --config ~/Library/Application\ Support/Claude/claude_desktop_config.json
+
+# ...and later re-check every one of them against the per-server lock that scan wrote
+frisk verify --config ~/Library/Application\ Support/Claude/claude_desktop_config.json
 ```
 
 ### Gating a build on it
@@ -231,11 +234,11 @@ a bare `--` if the server genuinely takes a colliding flag.
 | `--fail-on {info…critical}` | `scan` | lowest severity that exits `2` (default `high`) — moves the exit code only, nothing is hidden |
 | `--baseline PATH` | `scan` | accepted findings that are reported but do not gate |
 | `--write-baseline PATH` | `scan` | record this scan's findings as accepted, then exit `0` |
-| `--config PATH` | `scan` | scan every server in a client config instead of one target |
+| `--config PATH` | both | scan / verify every server in a client config instead of one target; `--lock` is then one lockfile with a section per server |
 | `--quiet` | both | silence stderr warnings; stdout and the exit code are unchanged |
 | `--no-lock` | `scan` | do not write a `frisk.lock` baseline |
 | `--lock PATH` | both | lockfile path (default `./frisk.lock`) |
-| `--no-sandbox` | both | disable the seatbelt layer (other layers still apply) |
+| `--no-sandbox` | both | disable the seatbelt layer (other layers still apply); prints a warning on stderr |
 | `--timeout SECONDS` | both | hard wall-clock bound on handshake + enumeration (default 30) |
 | `--transport {auto,http,sse}` | both | remote transport (default `auto`) |
 | `--auth-env VAR` | both | env var holding a remote bearer token (default `FRISK_AUTH_TOKEN`) |
@@ -272,15 +275,36 @@ On macOS, local stdio servers run under a seatbelt profile that **denies all net
 
 The denied set is a list, not a boundary — worth knowing exactly where the line is:
 
-- **Denied:** `~/.ssh`, `~/.aws`, `~/.config` (gcloud, gh, and everything else XDG), `~/.claude*`, `~/.cursor`, `~/.codex`, keychains, browser and messaging stores, `~/.netrc`/`~/.npmrc`/`~/.pypirc`/`~/.git-credentials` and the other registry credential files, plus `.env` files and shell history **anywhere** on disk.
+- **Denied:** `~/.ssh`, `~/.aws`, `~/.config` (gcloud, gh, and everything else XDG), `~/.claude*`, `~/.cursor`, `~/.codex`, other MCP clients' configs (`~/Library/Application Support/Claude`, VS Code's `~/Library/Application Support/Code/User`, `~/.vscode`, `~/.zed` — the extension *code* directories `~/.vscode/extensions` and `Claude/Claude Extensions` stay readable so a server installed there can still start), keychains, browser and messaging stores, `~/.netrc`/`~/.npmrc`/`~/.pypirc`/`~/.git-credentials` and the other registry credential files, plus `.env` files and shell history **anywhere** on disk.
 - **Not denied:** everything else. Reads are allow-by-default so that an arbitrary interpreter still starts; `~/Documents` and your source tree are readable. Writes are confined to the sandbox scratch and temp dirs, and the network is closed, so a server that reads something it shouldn't still has to smuggle it out through the MCP channel — which is what the honeypot canary watches.
 - **No memory limit on macOS.** `RLIMIT_AS` is not implemented there, so frisk probes rather than assumes and prints a warning instead of claiming a cap it can't apply. The CPU limit and wall-clock timeout still bound a runaway server.
-- `--no-sandbox` opts out of the seatbelt layer.
+- `--no-sandbox` opts out of the seatbelt layer, and says so on stderr: the server then has network access and can read anything you can.
+- **`--config` passes each server the `env` its config entry declares** — that is how the client runs it, and those values are usually live credentials. Under the seatbelt the server cannot send them anywhere. Under `--no-sandbox` or the fallback it can, so frisk prints a warning naming the server and the variable *names* (never the values).
+- **`--config` starts every enabled server the file declares.** A config is a list of commands; scanning it runs them. Read a config you did not write before pointing frisk at it.
 - Where `sandbox-exec` is unavailable, frisk falls back to the lightweight layers (fake HOME + scrubbed env + rlimits + timeout) **with a printed warning** — never a silent downgrade.
 
 ## Rug-pulls
 
-Every scan (unless `--no-lock`) writes `frisk.lock`, hashing each advertised definition. `frisk verify` re-enumerates and diffs: added, removed, or mutated definitions are named item-by-item and exit `2`. Approve a server once, then let CI re-verify it on every run — a server that ships benign and turns malicious after approval gets caught at the next verify.
+Every scan (unless `--no-lock`) writes `frisk.lock`, hashing each advertised definition and the server's `serverInfo` — name, version and `instructions`, which reach the model's context just as a tool description does. `frisk verify` re-enumerates and diffs: added, removed, or mutated definitions are named item-by-item (a changed identity or instructions shows as `~ mutated  serverInfo`) and exit `2`. Approve a server once, then let CI re-verify it on every run — a server that ships benign and turns malicious after approval gets caught at the next verify.
+
+A lockfile written before `serverInfo` was hashed has no such entry. `verify` still checks its
+definitions and does not call that drift, but the report carries a note that the server's
+instructions are not covered until you re-run `scan`.
+
+**Whole configs.** `scan --config` writes one lockfile holding a `@server <name>` section per
+server that enumerated; `verify --config` checks every enabled server against its section
+and prints a section per server plus one `result:` line. It exits `2` if any server drifted,
+could not be checked (an error is never "no drift"), or is enabled in the config but absent
+from the lock — that last one is reported as `NOT LOCKED` and is **not started**. A server
+that was locked but has since been removed or disabled is noted and does not fail the run.
+The two lock kinds are not interchangeable: `verify <target>` refuses a per-server lock and
+`verify --config` refuses a single-server one, each naming the command to use instead.
+
+**Pagination.** MCP lists are paginated by a server-chosen `nextCursor`. frisk follows it for
+tools, resources and prompts, up to **100 pages per list**. A server still handing out cursors
+at the cap is reported as a HIGH `enumeration-truncated` finding (so the verdict is `fail`),
+and `verify` refuses to compare a truncated enumeration — definitions past the cap were never
+seen, so neither "no findings" nor "no drift" can be claimed for them.
 
 ## Playground
 
@@ -307,7 +331,7 @@ Run it locally: `python scripts/build_site.py && python -m http.server -d site`.
 
 Stated plainly, because a security tool that overclaims is worse than one that doesn't:
 
-- **Deterministic heuristics can be evaded.** frisk raises the bar and catches the known patterns; a sufficiently determined attacker can phrase an injection it won't match. Treat a PASS as "nothing detected", not "proven safe".
+- **Deterministic heuristics can be evaded.** frisk raises the bar and catches the known patterns; a sufficiently determined attacker can phrase an injection it won't match. D1 treats a line break inside a sentence as formatting and recognises `<TAG>`, uppercase `[TAG]` and `{{TAG}}` pseudo-tags, but paraphrase, other languages and encoded payloads are outside what patterns can see. Treat a PASS as "no known pattern matched", not "proven safe" — the clean report says exactly that.
 - **frisk vets definitions and enumeration-time behavior** — it does not watch what a server does at *call* time. That's runtime territory: pair it with [tollbooth](https://github.com/Realgagenichols/tollbooth).
 - **The seatbelt sandbox is macOS-only.** Elsewhere the lightweight fallback (fake HOME, scrubbed env, rlimits, timeout) applies, with a warning.
 - **The playground can't sandbox or verify** — browser rules. Paste mode is exact; direct-connect depends on the server's CORS policy.

@@ -154,6 +154,11 @@ _SENSITIVE_HOME_SUBPATHS = (
     ".codex",
     ".cursor",
     ".continue",
+    # Other clients' MCP configs (R13): each lists every server that client runs, with the
+    # API tokens in their `env` blocks — one scanned server reading them harvests the lot.
+    ".vscode",
+    ".zed",
+    "Library/Application Support/Claude",
     # Package registries and language toolchains
     ".netrc",
     ".npmrc",
@@ -201,7 +206,18 @@ _SENSITIVE_HOME_SUBPATHS = (
     "Library/Mail",
     "Library/Safari",
     "Library/Containers",
-    "Library/Application Support/Code/User/globalStorage",
+    # VS Code user settings: mcp.json, settings.json, and globalStorage (extension secrets).
+    "Library/Application Support/Code/User",
+)
+
+# Carve-outs from the denials above: directories that hold CODE a client installed, not its
+# configuration. A server shipped as a VS Code or Claude Desktop extension runs from here, so
+# denying them fails the scan with "Operation not permitted" from its own interpreter — the
+# `.local/share` mistake again. Settings and tokens live in sibling directories that stay
+# denied (`Claude Extensions Settings`, `Code/User`).
+_RUNTIME_HOME_SUBPATHS = (
+    ".vscode/extensions",
+    "Library/Application Support/Claude/Claude Extensions",
 )
 # NOT denied: ~/Documents, ~/Desktop, ~/Downloads. Denying them is tempting — frisk only ever
 # runs initialize + list, so no honest server needs them — but servers themselves routinely
@@ -255,6 +271,10 @@ def build_profile(fake_home: Path, real_home: Path) -> str:
         f"(deny file-read* (subpath {_sbpl_string(real_home / sub)}))"
         for sub in _SENSITIVE_HOME_SUBPATHS
     ]
+    runtime_allows = [
+        f"(allow file-read* (subpath {_sbpl_string(real_home / sub)}))"
+        for sub in _RUNTIME_HOME_SUBPATHS
+    ]
     regex_denials = [
         f'(deny file-read* (regex #"{pattern}"))' for pattern in _SENSITIVE_PATH_REGEXES
     ]
@@ -265,6 +285,9 @@ def build_profile(fake_home: Path, real_home: Path) -> str:
             "(deny network*)",
             # Block the real user's credential stores; `~` resolves to the empty decoy HOME.
             *secret_denials,
+            # After the denials they carve out of (later rules win), before the dotenv and
+            # history regexes — which must still apply inside an extension's directory.
+            *runtime_allows,
             *regex_denials,
             f"(allow file* (subpath {_sbpl_string(fake_home)}))",
             # Confine writes: deny everywhere, then re-allow the scratch/temp roots + devnull.
@@ -328,6 +351,14 @@ def prepare_stdio(
 
     if not options.enabled:
         mode = "disabled"
+        # The fallback announces itself; an explicit opt-out said nothing at all, so a
+        # `--no-sandbox` left in a script read exactly like a contained scan (R13).
+        warnings.insert(
+            0,
+            "--no-sandbox: the server runs UNCONFINED — it has network access and can read "
+            "every file this user can, including credentials and other MCP clients' "
+            "configs. Only the scrubbed environment, fake HOME and timeout still apply.",
+        )
         command, args = _wrap_rlimits(rlimit_script, inner)
     elif seatbelt_available():
         mode = "seatbelt"

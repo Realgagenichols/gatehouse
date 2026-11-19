@@ -8,8 +8,11 @@ from gatehouse.frisk.lockfile.lock import (
     LockError,
     diff_lock,
     hash_item,
+    lock_name,
+    read_config_lock,
     read_lock,
     render_diff,
+    write_config_lock,
     write_lock,
 )
 
@@ -19,7 +22,10 @@ __all__ = [
     "LockError",
     "diff_lock",
     "hash_item",
+    "lock_name",
+    "read_config_lock",
     "read_lock",
     "render_diff",
+    "write_config_lock",
     "write_lock",
 ]

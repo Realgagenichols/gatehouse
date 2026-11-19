@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from gatehouse.frisk.core.models import Evidence, Finding, Inventory, ItemKind, Severity
 from gatehouse.frisk.core.report import render_human, render_json
 from gatehouse.frisk.core.sanitize import make_evidence
@@ -40,6 +42,16 @@ def test_human_report_contains_verdict_score_and_finding():
 def test_human_report_clean_run():
     out = render_human(make_inventory(), [], assess([]))
     assert "verdict: PASS" in out and "no findings" in out
+
+
+@pytest.mark.regression
+def test_clean_run_does_not_claim_more_than_no_known_pattern_matched():
+    # Review V3: D1 is pattern-based, so paraphrase, another language or an encoding walks
+    # past it by design. A clean report must say what it measured, not "this server is safe".
+    out = render_human(make_inventory(), [], assess([]))
+    assert "no findings — no known pattern matched; this is not proof the server is safe" in out
+    dirty = [make_finding()]
+    assert "no known pattern matched" not in render_human(make_inventory(), dirty, assess(dirty))
 
 
 def test_malicious_item_name_cannot_forge_report_lines():

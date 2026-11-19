@@ -164,7 +164,10 @@ def _tool(name, desc):
 def test_h3_lockfile_keeps_every_duplicate_line(tmp_path):
     lock = tmp_path / "frisk.lock"
     write_lock(lock, Inventory(items=[_tool("search", "benign"), _tool("search", "poisoned")]))
-    assert len(read_lock(lock)) == 2, "a duplicate ref was discarded on read"
+    # Exact refs, serverInfo entry (R11) included — a count alone could not tell which survived.
+    assert [ref for _, ref in read_lock(lock)] == ["serverInfo", "tool:search", "tool:search"], (
+        "a duplicate ref was discarded on read"
+    )
 
 
 def test_h3_poisoned_twin_swap_is_reported_as_mutated(tmp_path):
