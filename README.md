@@ -10,8 +10,9 @@ gatehouse status                     # am I protected?
 
 `setup` finds Claude Code, Claude Desktop and Cursor and shows you exactly which files it will
 change and which MCP servers it will start to vet them. Only after you agree does it vet the
-servers, back up your configs and wire everything in **observe mode** — nothing is blocked until
-you say so. `--dry-run` shows the plan and starts nothing. `gatehouse uninstall` puts it all back.
+servers, back up your configs and wire everything in **observe mode**: firewall rules log what
+they would block until you say so, while the read guard (it asks before an agent reads sensitive
+files) and self-protection work from the start. `--dry-run` shows the plan and starts nothing. `gatehouse uninstall` puts it all back.
 
 ## What you get
 

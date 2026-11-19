@@ -174,7 +174,7 @@ def test_setup_protects_vets_guards_and_uninstall_restores(home, tmp_path):
     assert status.returncode == 1  # healthy wiring, but a server did not pass vetting
     for client in ("claude-code", "claude-desktop", "cursor"):
         assert f"{client:<15} protected" in status.stdout
-    assert "NOT PASSING: cursor/notes" in status.stdout
+    assert "failed vetting: cursor/notes" in status.stdout
 
     # R37: mode flips every wired client, and the firewall then enforces.
     assert gh(home, "mode", "enforce").returncode == 0

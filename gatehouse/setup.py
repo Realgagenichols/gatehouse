@@ -119,10 +119,17 @@ def _run_bounded(argv: list[str], deadline: float) -> tuple[int | None, str, str
         out, err = proc.communicate(timeout=deadline)
         return proc.returncode, out, err
     except KeyboardInterrupt:
-        # Never leave a server under vet running behind the user's back (R58).
+        # Never leave a server under vet running behind the user's back (R58). The server runs
+        # in its own process group, which only the vetter knows: ask the vetter to stop (it
+        # shuts its server down), and only then force it.
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.kill()
+            os.killpg(proc.pid, signal.SIGINT)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.kill()
         raise
     except subprocess.TimeoutExpired:
         # EPERM: on macOS a group whose only member left is a zombie cannot be signalled.
@@ -345,7 +352,8 @@ def render_vet(results: list[VetResult], *, during_setup: bool = False) -> str:
         else:
             lines.append(f"  {label:<10} {r.key} — could not be checked: {r.detail}")
     if any(r.outcome == "fail" for r in results) and during_setup:
-        lines.append("  Servers that failed still run behind the firewall until you remove them.")
+        lines.append("  A failed server keeps running, behind the firewall, until you remove it — "
+                     "the firewall checks its calls, but its descriptions still reach your AI.")
     if any(r.outcome == "changed" for r in results):
         lines.append("  A changed server keeps its old baseline until you accept the change: "
                      "`gatehouse scan --all --accept-changes <server>` (or no name for all).")
@@ -437,8 +445,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
     except OnboardError as exc:
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
-    print(render_plan(plan), end="")
     chores = [u for u in upkeep(home, env) if args.client in (None, u.client)]
+    repairable = {u.client for u in chores if u.repair}
+    if repairable:  # don't print "broken — uninstall, then setup" above "repair" (N4)
+        import dataclasses
+
+        plan = dataclasses.replace(plan, clients=[cp for cp in plan.clients
+                                                  if cp.client.name not in repairable])
+    print(render_plan(plan), end="")
     print(render_upkeep(chores, home), end="")
     todo = [cp for cp in plan.clients if cp.status == "install"]
     repairing = {u.client for u in chores if u.repair}
@@ -464,9 +478,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(render_vet(results, during_setup=True))
         failing = [r for r in results if r.outcome not in ("pass", "warn")]
         if failing and work and not args.yes:
-            go_on = _ask("Some servers need attention (above). Continue protecting your agents? "
-                         "Those servers stay behind the firewall until you remove them.",
-                         default=True)
+            go_on = _ask("Some servers need attention (above). The firewall checks what they "
+                         "do, but a failed server's tool descriptions still reach your AI until "
+                         "you remove it. Continue protecting your agents?", default=True)
             if go_on is False:
                 print("Stopped. Your client configs were not changed.")
                 return 1
@@ -821,16 +835,28 @@ def _vet_status(home: Path, env) -> tuple[list[str], bool]:
             return ["Vet: no MCP servers configured"], True
         return [f"Vet: {len(current)} server(s) not vetted — run `gatehouse scan --all`"], False
     relevant = {k: v for k, v in results.items() if k in current}
-    bad = sorted(k for k, r in relevant.items()
-                 if r.get("outcome", r.get("verdict")) not in ("pass", "warn"))
+
+    def having(*outcomes: str) -> list[str]:
+        return sorted(k for k, r in relevant.items()
+                      if r.get("outcome", r.get("verdict")) in outcomes)
+
+    failed, changed, unchecked = having("fail"), having("changed"), having("error")
     unvetted = sorted(current - set(results))
+    trouble = failed or changed or unchecked or unvetted
     lines = [f"Vet: last scan {scanned_at}, {len(relevant)} of {len(current)} server(s) "
-             + ("— all passed" if not bad and not unvetted else "— attention needed")]
-    if bad:
-        lines.append(f"  !! NOT PASSING: {', '.join(bad)}")
+             + ("— attention needed" if trouble else "— all passed")]
+    if failed:
+        lines.append(f"  !! failed vetting: {', '.join(failed)} — consider removing; details: "
+                     "`gatehouse scan --all`")
+    if changed:
+        lines.append(f"  !! changed since vetted: {', '.join(changed)} — review with "
+                     "`gatehouse verify --all`, then accept or remove")
+    if unchecked:
+        lines.append(f"  !! could not be checked: {', '.join(unchecked)} — see "
+                     "`gatehouse scan --all` for why")
     if unvetted:
         lines.append(f"  !! not vetted yet: {', '.join(unvetted)} — run `gatehouse scan --all`")
-    return lines, not bad and not unvetted
+    return lines, not trouble
 
 
 def cmd_status(_args: argparse.Namespace) -> int:
@@ -861,7 +887,8 @@ def cmd_status(_args: argparse.Namespace) -> int:
             healthy = False
             names = ", ".join([*(outside.route or {}), *(n for n, _ in outside.kept or [])])
             print(f"  {s.client:<15} PARTLY protected ({how}), mode: {mode}\n"
-                  f"  {'':<15} !! {names} run(s) outside the firewall — "
+                  f"  {'':<15} !! {names} "
+                  f"{'runs' if len(names.split(', ')) == 1 else 'run'} outside the firewall — "
                   + ("run `gatehouse setup`" if outside.route else "see `gatehouse setup`"))
             continue
         print(f"  {s.client:<15} protected ({how}), mode: {mode}")
@@ -915,14 +942,8 @@ def cmd_mode(args: argparse.Namespace) -> int:
             os.unlink(tmp)
             continue
         staged.append((s, tmp))
-    if failed:
-        for _s, tmp in staged:
-            if tmp:
-                os.unlink(tmp)
-        print("gatehouse: mode unchanged for every client:", file=sys.stderr)
-        for line in failed:
-            print(f"  {line}", file=sys.stderr)
-        return 1
+    # Switch every config that loads: one broken file must not stop the user from dropping back
+    # to observe mode everywhere else (UX re-check N5). Each switch is still atomic.
     for s, tmp in staged:
         if tmp is None:
             print(f"  {s.client}: already {args.mode}")
@@ -930,10 +951,12 @@ def cmd_mode(args: argparse.Namespace) -> int:
         os.chmod(tmp, s.config.stat().st_mode & 0o777)
         os.replace(tmp, s.config)
         print(f"  {s.client}: {args.mode}")
-    if args.mode == "enforce":
+    for line in failed:
+        print(f"  {line} — its mode was not changed", file=sys.stderr)
+    if args.mode == "enforce" and len(failed) < len(wired):
         print("Enforce mode: policy denials block calls and secrets are redacted. "
               "Switch back any time with `gatehouse mode observe`.")
-    return 0
+    return 1 if failed else 0
 
 
 # -- scan / verify --all --------------------------------------------------------------------
@@ -958,6 +981,9 @@ def cmd_scan_all(args: argparse.Namespace) -> int:
             return 2
     results = assess(servers, home, env, record=True, accept_changes=accept)
     print(render_vet(results), end="")
+    for r in results:
+        if r.detail.endswith("change accepted as the new baseline"):
+            print(f"Accepted: {r.key} — its current definitions are now the baseline.")
     return max((_RANK[r.outcome] for r in results), default=0)
 
 
@@ -983,8 +1009,21 @@ def cmd_verify_all(_args: argparse.Namespace) -> int:
             print(f"  {'UNCHECKED':<10} {r.key} — could not be checked: {r.detail}")
         else:
             print(f"  {'unchanged':<10} {r.key}")
+    _, _, last_path = _vet_paths(home, env)
+    try:
+        last = {r["key"]: r for r in json.loads(last_path.read_text())["results"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        last = {}
+    never_checked = []
     for key in unvetted:
-        print(f"  {'NEW':<10} {key} — not vetted yet")
+        if last.get(key, {}).get("status") == "error":
+            # Vetted before, but it could not be started — `scan --all` cannot fix that.
+            print(f"  {'UNCHECKED':<10} {key} — could not be checked at its last scan: "
+                  f"{last[key].get('detail', '')}")
+        else:
+            never_checked.append(key)
+            print(f"  {'NEW':<10} {key} — not vetted yet")
+    unvetted = never_checked
     changed = sum(r.outcome == "changed" for r in results)
     errors = sum(r.status != "scanned" for r in results)
     if changed or errors or unvetted:

@@ -189,14 +189,19 @@ def test_mode_handles_a_trailing_comment_and_switches_every_client(home):
     assert status.count("mode: enforce") == 2 and "mode: observe" not in status
 
 
-def test_mode_changes_nothing_when_one_client_config_is_broken(home):
+def test_mode_switches_what_it_can_when_one_client_config_is_broken(home):
+    """UX re-check N5: all-or-nothing meant one broken config kept the user from dropping every
+    other agent back to observe. Each loadable config switches (atomically); the broken one is
+    named and left untouched; the exit code says something needs attention."""
     write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"c": {"command": "x"}}})
     gh(home, "setup", "--yes", "--skip-scan")
     gdir = home / ".config" / "gatehouse"
-    (gdir / "cursor.yaml").write_text("servers: {c: {command: x}}\nmode: observe\nbogus: 1\n")
-    before = (gdir / "claude-code.yaml").read_text()
-    assert gh(home, "mode", "enforce").returncode == 1
-    assert (gdir / "claude-code.yaml").read_text() == before
+    broken = "servers: {c: {command: x}}\nmode: observe\nbogus: 1\n"
+    (gdir / "cursor.yaml").write_text(broken)
+    out = gh(home, "mode", "enforce")
+    assert out.returncode == 1 and "cursor" in out.stderr and "not changed" in out.stderr
+    assert (gdir / "cursor.yaml").read_text() == broken
+    assert "mode: enforce" in (gdir / "claude-code.yaml").read_text()
 
 
 # -- LOW-11: uninstall does not leave server tokens behind ----------------------------------
@@ -293,3 +298,42 @@ def test_status_says_when_the_firewall_runs_on_its_last_good_config(home):
     assert "does not load" in out.stdout and "last version that did" in out.stdout
     assert "mode: observe" in out.stdout  # the mode actually in force, from the good copy
     assert "Error" not in out.stdout
+
+
+@pytest.mark.regression
+def test_ctrl_c_during_vetting_leaves_no_server_running(home, tmp_path):
+    """UX re-check (U22): Ctrl-C while a server was being vetted left it running (PPID 1)."""
+    import signal
+
+    pidfile = tmp_path / "server.pid"
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"stuck": {
+        "command": "/bin/sh",
+        "args": ["-c", f"echo $$ > {pidfile}; trap '' TERM INT; while :; do sleep 1; done"]}}})
+    proc = subprocess.Popen([str(Path(sys.prefix) / "bin" / "gatehouse"), "scan", "--all"],
+                            env={**env_for(home), "GATEHOUSE_VET_TIMEOUT": "60"}, cwd=home,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    deadline = time.monotonic() + 30
+    while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    server = int(pidfile.read_text())
+    os.killpg(proc.pid, signal.SIGINT)  # what the terminal sends on Ctrl-C
+    _out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 130 and "Interrupted" in err and "Traceback" not in err
+
+    def running(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                               text=True).stdout.strip()
+        return bool(state) and not state.startswith("Z")
+
+    end = time.monotonic() + 10
+    while running(server) and time.monotonic() < end:
+        time.sleep(0.1)
+    alive = running(server)
+    if alive:
+        os.kill(server, signal.SIGKILL)
+    assert not alive, "the server under vet survived Ctrl-C"
