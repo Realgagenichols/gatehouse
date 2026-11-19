@@ -302,3 +302,24 @@ def test_a_post_event_without_a_prior_ask_approves_nothing(home, tmp_path):
     dispatch.run_post(cfg, _event("Read", phase="post", file_path=str(secret)), home, {})
     assert decision(dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})) \
         == "ask"
+
+
+@pytest.mark.regression
+def test_a_file_that_only_mentions_sensitive_data_does_not_ask(home, tmp_path):
+    """R41: the UX review saw README.md prompt on every read ('4× PII identifier references')."""
+    doc = tmp_path / "README.md"
+    doc.write_text("Never log the SSN, date of birth or password of a customer.\n" * 4)
+    assert pre(home, firewall_config(home), "Read", file_path=str(doc)) is None
+
+
+@pytest.mark.regression
+def test_an_allow_listed_path_does_not_ask(home, tmp_path):
+    fixtures = tmp_path / "proj" / "tests" / "fixtures"
+    fixtures.mkdir(parents=True)
+    secret = fixtures / "customers.csv"
+    secret.write_text(SSNS)
+    cfg = firewall_config(home)
+    assert decision(pre(home, cfg, "Read", file_path=str(secret))) == "ask"
+    (home / ".config" / "gatehouse" / "dlp-policy.toml").write_text(
+        '[read_guard]\nallow = ["tests/fixtures/**"]\n')
+    assert pre(home, cfg, "Read", file_path=str(secret)) is None
