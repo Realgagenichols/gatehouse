@@ -161,7 +161,7 @@ def test_no_super_linear_regex(name, tmp_path):
 def test_one_megabyte_of_ssns_classifies_quickly(engine, tmp_path):
     """The review measured 14.7 s here (per-match line counting was quadratic)."""
     path = tmp_path / "ssns.txt"
-    line = "123-45-6789\n"
+    line = "523-45-6789\n"
     path.write_text(line * (1_000_000 // len(line)))
 
     start = time.perf_counter()
@@ -199,7 +199,7 @@ class TestBudget:
 
     def test_generous_budget_changes_nothing(self, tmp_path):
         path = tmp_path / "plain.txt"
-        path.write_text("ssn 123-45-6789\n")
+        path.write_text("ssn 523-45-6789\n")
         eng = ClassificationEngine(policy=Policy())
         result = eng.classify_file(str(path), budget_seconds=30)
         assert not result.budget_exhausted
@@ -222,7 +222,7 @@ class TestBudget:
     def test_restricted_evidence_found_before_exhaustion_is_kept(self, tmp_path):
         """Tiers only go up, so Restricted evidence already in hand is still true."""
         path = tmp_path / "blob.txt"
-        path.write_text("123-45-6789 " + "a" * 64 + "b")
+        path.write_text("523-45-6789 " + "a" * 64 + "b")
         eng = ClassificationEngine(policy=Policy(), rules=[*load_rules(), CATASTROPHIC])
 
         result = eng.classify_file(str(path), budget_seconds=0.3)

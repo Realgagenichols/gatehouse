@@ -145,9 +145,10 @@ def test_bash_naming_the_absolute_config_dir_is_denied(home):
     assert decide(ev("Bash", command=cmd), home) == "deny"
 
 
-def test_bash_touching_hook_settings_asks(home):
-    assert decide(ev("Bash", command="jq '.disableAllHooks=true' x > y"), home) == "ask"
-    assert decide(ev("Bash", command="vim ~/.claude/settings.json"), home) == "ask"
+def test_bash_touching_hook_settings_is_denied(home):
+    """Was 'ask' until the UX re-check (N2): one click could delete or rewrite the settings."""
+    assert decide(ev("Bash", command="jq '.disableAllHooks=true' x > y"), home) == "deny"
+    assert decide(ev("Bash", command="vim ~/.claude/settings.json"), home) == "deny"
 
 
 @pytest.mark.parametrize("command", [
@@ -209,9 +210,10 @@ def test_redundant_path_separators_are_normalised(home, command):
 
 
 @pytest.mark.regression
-def test_bash_on_any_claude_settings_file_asks(home):
-    assert decide(ev("Bash", command="echo '{}' > ~/.claude/settings.local.json"), home) == "ask"
-    assert decide(ev("Bash", command="cp x .claude/settings.json"), home) == "ask"
+def test_bash_writing_any_claude_settings_file_is_denied(home):
+    assert decide(ev("Bash", command="echo '{}' > ~/.claude/settings.local.json"), home) \
+        == "deny"
+    assert decide(ev("Bash", command="cp x .claude/settings.json"), home) == "deny"
 
 
 @pytest.mark.regression
@@ -242,7 +244,7 @@ def test_edit_that_keeps_the_hooks_asks(home):
     path, _ = _wired_settings(home)
     v = check(ev("Edit", file_path=str(path), old_string='"allow": []',
                  new_string='"allow": ["Bash(npm test:*)"]'), home, {})
-    assert v.decision == "ask" and "hooks stay in place" in v.reason
+    assert v.decision == "ask" and "hooks are unchanged" in v.reason
 
 
 def test_write_that_keeps_the_hooks_asks(home):
@@ -290,3 +292,71 @@ def test_unwired_user_settings_ask(home):
     path.write_text("{}")
     assert decide(ev("Edit", file_path=str(path), old_string="{}", new_string='{"a": 1}'),
                   home) == "ask"
+
+
+# -- UX re-check (N1/N2): no edit may neuter the hooks behind an "ask" ------------------------
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("old", "new"), [
+    ('"matcher": "*"', '"matcher": "Nope"'),                      # hook never fires
+    ("claude-code.yaml", "elsewhere.yaml"),                         # points at another policy
+])
+def test_changing_a_gatehouse_hook_entry_is_denied(home, old, new):
+    path, _ = _wired_settings(home)
+    assert decide(ev("Edit", file_path=str(path), old_string=old, new_string=new,
+                     replace_all=True), home) == "deny"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("env", [{"HOME": "/tmp/x"}, {"PATH": "/tmp/bin"},
+                                 {"XDG_CONFIG_HOME": "/tmp"}, {"GATEHOUSE_DLP_CONFIG": "/x"},
+                                 {"CLAUDE_CONFIG_DIR": "/tmp"}])
+def test_settings_env_that_redirects_gatehouse_is_denied(home, env):
+    import json
+
+    path, data = _wired_settings(home)
+    assert decide(ev("Write", file_path=str(path), content=json.dumps({**data, "env": env})),
+                  home) == "deny"
+
+
+def test_ordinary_env_vars_still_just_ask(home):
+    import json
+
+    path, data = _wired_settings(home)
+    v = check(ev("Write", file_path=str(path),
+                 content=json.dumps({**data, "env": {"NODE_ENV": "test"}})), home, {})
+    assert v.decision == "ask"
+
+
+@pytest.mark.regression
+def test_disable_all_hooks_is_denied_in_any_settings_file(home):
+    import json
+
+    local = home / ".claude" / "settings.local.json"
+    assert decide(ev("Write", file_path=str(local),
+                     content=json.dumps({"disableAllHooks": True})), home) == "deny"
+    project = home / "proj" / ".claude" / "settings.json"
+    assert decide(ev("Write", file_path=str(project),
+                     content=json.dumps({"disableAllHooks": True})), home) == "deny"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("command", [
+    "rm ~/.claude/settings.json",
+    "echo '{}' > ~/.claude/settings.json",
+    "python3 -c \"import json;p='/x/.claude/settings.json'\"",
+    "echo '{\"disableAllHooks\":true}' > .claude/settings.local.json",
+    "mv ~/.claude/settings.json /tmp/",
+    "sed -i '' s/x/y/ ~/.claude/settings.json",
+])
+def test_shell_changes_to_settings_files_are_denied(home, command):
+    assert decide(ev("Bash", command=command), home) == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "cat ~/.claude/settings.json", "jq .permissions ~/.claude/settings.json",
+    "grep -n hooks ~/.claude/settings.json",
+])
+def test_reading_settings_files_from_the_shell_is_fine(home, command):
+    assert decide(ev("Bash", command=command), home) is None

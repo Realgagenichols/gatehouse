@@ -59,3 +59,19 @@ def test_aws_documentation_keys_are_not_secrets_but_real_shaped_keys_are(tmp_pat
     real = tmp_path / "creds.md"
     real.write_text("key AKIAIOSFODNN7REALKEY\n")
     assert evaluate_read(real).restricted_by_values
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("ssn", "real"), [
+    ("123-45-6789", False), ("078-05-1120", False), ("000-12-3456", False),
+    ("666-12-3456", False), ("912-34-5678", False), ("512-00-5678", False),
+    ("512-34-0000", False), ("512-34-5678", True),
+])
+def test_read_guard_and_firewall_agree_on_which_ssns_are_real(tmp_path, ssn, real):
+    """UX re-check N6: the firewall treated 123-45-6789 as test data, the read guard asked."""
+    from gatehouse.tollbooth.dlp import scan
+
+    path = tmp_path / "notes.txt"  # plain text: only the SSN value rule can fire
+    path.write_text(f"customer number {ssn}\n" * 3)
+    assert evaluate_read(path).restricted_by_values is real
+    assert bool([d for d in scan(f"ssn {ssn}") if d.pattern_id == "ssn"]) is real

@@ -84,7 +84,7 @@ class TestTierLabelOverride:
 
         # Build a sensitive file and classify it.
         target = tmp_path / "leak.txt"
-        target.write_text("John Doe SSN: 123-45-6789\nJane SSN: 987-65-4321\n")
+        target.write_text("John Doe SSN: 523-45-6789\nJane SSN: 487-65-4321\n")
         engine = ClassificationEngine(policy=policy)
         result = engine.classify_file(str(target))
         assert result.classification == Tier.RESTRICTED
@@ -132,7 +132,7 @@ class TestHandlingMessagesOverride:
         policy = load_policy(cfg)
 
         target = tmp_path / "leak.txt"
-        target.write_text("SSN: 123-45-6789\nSSN: 987-65-4321\n")
+        target.write_text("SSN: 523-45-6789\nSSN: 487-65-4321\n")
         engine = ClassificationEngine(policy=policy)
         result = engine.classify_file(str(target))
 

@@ -137,8 +137,7 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
         if _is_user_settings(literal, target, user_settings_dir) or _is_claude_settings(target):
             if _is_user_settings(literal, target, user_settings_dir):
                 return _settings_edit_verdict(tool, tool_input, target, ours, home)
-            return Verdict("ask", f"gatehouse: the agent wants to change Claude Code settings in "
-                                  f"{_show(target, home)}, which can add or disable hooks.")
+            return _settings_edit_verdict(tool, tool_input, target, ours, home)
         return None
 
     if tool in READ_TOOLS:
@@ -164,10 +163,14 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
         if _names_path(texts, ours, home):
             return Verdict("deny", "gatehouse: this command touches gatehouse's own configuration "
                                    "or audit log; run it yourself if you mean to.")
-        if any(_DISABLE_HOOKS.search(t) or _SETTINGS_IN_TEXT.search(t) for t in texts) or any(
-            _names_path(texts, user_settings_dir / n, home) for n in _SETTINGS_NAMES
-        ):
-            return Verdict("ask", "gatehouse: this command touches Claude Code's hook settings.")
+        names_settings = any(_SETTINGS_IN_TEXT.search(t) for t in texts) or any(
+            _names_path(texts, user_settings_dir / n, home) for n in _SETTINGS_NAMES)
+        if any(_DISABLE_HOOKS.search(t) for t in texts) or (
+                names_settings and not _read_only(command)):
+            return Verdict("deny", "gatehouse: the agent may not change Claude Code's settings "
+                                   "files from the shell — they carry the hooks that run "
+                                   "gatehouse. Make the change yourself, or let the agent edit "
+                                   "the file directly so you are asked.")
     return None
 
 
@@ -202,6 +205,47 @@ def _after_edit(tool: str, tool_input: Mapping[str, object], current: str | None
     return text
 
 
+# Settings env vars that change where or how gatehouse runs: HOME/XDG move its config dir,
+# PATH picks which `gatehouse` runs, and the rest steer gatehouse or Python itself.
+_RISKY_ENV = re.compile(r"^(HOME|PATH|XDG_\w+|CLAUDE_CONFIG_DIR|GATEHOUSE_\w+|DLPGUARD_\w+|"
+                        r"TOLLBOOTH_\w+|FRISK_\w+|PYTHON\w*|VIRTUAL_ENV|UV_\w+)$")
+
+
+def _our_groups(settings: object, ours: Path) -> str:
+    """Every hook group that runs gatehouse, canonically serialised — the exact thing an edit
+    must leave alone (matcher, command, config path, timeout, everything)."""
+    import json
+
+    if not isinstance(settings, dict) or not isinstance(settings.get("hooks"), dict):
+        return ""
+    from gatehouse.tollbooth.hook import parse_hook_command
+
+    picked = {}
+    for event, groups in settings["hooks"].items():
+        for group in groups if isinstance(groups, list) else []:
+            hooks = group.get("hooks") if isinstance(group, dict) else None
+            for hook in hooks if isinstance(hooks, list) else []:
+                parsed = parse_hook_command(hook.get("command")) if isinstance(hook, dict) else None
+                if parsed and _is_within(Path(parsed[1]).resolve(strict=False), ours):
+                    picked.setdefault(event, []).append(group)
+                    break
+    return json.dumps(picked, sort_keys=True)
+
+
+def _switches_hooks_off(settings: object) -> bool:
+    return isinstance(settings, dict) and (settings.get("disableAllHooks") is True
+                                           or settings.get("allowManagedHooksOnly") is True)
+
+
+def _risky_env_change(before: object, after: object) -> list[str]:
+    def env(d: object) -> dict:
+        e = d.get("env") if isinstance(d, dict) else None
+        return e if isinstance(e, dict) else {}
+
+    b, a = env(before), env(after)
+    return sorted(k for k in set(b) | set(a) if _RISKY_ENV.match(str(k)) and b.get(k) != a.get(k))
+
+
 def _settings_edit_verdict(tool: str, tool_input: Mapping[str, object], target: Path,
                            ours: Path, home: Path) -> Verdict:
     """The agent editing the user's Claude settings (R46): fine to ASK when gatehouse's hooks
@@ -210,28 +254,33 @@ def _settings_edit_verdict(tool: str, tool_input: Mapping[str, object], target: 
     import json
 
     shown = _show(target, home)
+    deny = Verdict("deny", f"gatehouse: this change to {shown} would remove, alter or switch off "
+                           "the hooks that run gatehouse, so the agent may not make it. Make the "
+                           "change yourself in an editor if you mean to.")
     try:
         current = target.read_text(encoding="utf-8")
     except OSError:
         current = None
     try:
-        before = _our_hooks(json.loads(current), ours) if current is not None else set()
+        before = json.loads(current) if current is not None else {}
     except ValueError:
-        before = set()
-    if not before:
-        return Verdict("ask", f"gatehouse: the agent wants to change {shown}.")
+        before = {}
     after_text = _after_edit(tool, tool_input, current)
     try:
         after = json.loads(after_text) if after_text is not None else None
     except ValueError:
         after = None
-    if (isinstance(after, dict) and _our_hooks(after, ours) >= before
-            and after.get("disableAllHooks") is not True):
-        return Verdict("ask", f"gatehouse: the agent wants to change {shown} "
-                              "(gatehouse's hooks stay in place).")
-    return Verdict("deny", f"gatehouse: this change to {shown} would remove or switch off "
-                           "the hooks that run gatehouse, so the agent may not make it. Make the "
-                           "change yourself in an editor if you mean to.")
+    ours_before = _our_groups(before, ours)
+    if after is None:
+        # Cannot tell what the file would become: only harmless if gatehouse is not in it.
+        return deny if ours_before else Verdict("ask", f"gatehouse: the agent wants to change "
+                                                       f"{shown}.")
+    if _switches_hooks_off(after) or _risky_env_change(before, after):
+        return deny
+    if ours_before and _our_groups(after, ours) != ours_before:
+        return deny
+    note = " (gatehouse's hooks are unchanged)" if ours_before else ""
+    return Verdict("ask", f"gatehouse: the agent wants to change {shown}{note}.")
 
 
 def _admin_verb(command: str) -> str | None:
@@ -255,6 +304,21 @@ def _admin_verb(command: str) -> str | None:
         ):
             return following
     return None
+
+
+_READ_ONLY = {"cat", "less", "more", "head", "tail", "grep", "egrep", "rg", "jq", "bat", "wc",
+              "file", "stat", "ls", "diff", "cmp", "md5", "shasum", "sha256sum"}
+
+
+def _read_only(command: str) -> bool:
+    """Every part of the command is a plain read: no redirection, no writing tool."""
+    if re.search(r">|\btee\b|-i\b|--in-place|\$\(|`", command):
+        return False
+    for part in re.split(r"&&|\|\||[;|&\n]", command):
+        words = part.split()
+        if words and os.path.basename(words[0]) not in _READ_ONLY:
+            return False
+    return True
 
 
 def _command_texts(command: str) -> list[str]:

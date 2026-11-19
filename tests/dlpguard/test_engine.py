@@ -31,7 +31,7 @@ class TestLuhnCheck:
 class TestClassification:
     def test_sensitive_ssn(self, engine, tmp_file):
         """R3 scenario: Valid SSN detected."""
-        path = tmp_file("John Doe SSN: 123-45-6789\nJane SSN: 987-65-4321\n")
+        path = tmp_file("John Doe SSN: 523-45-6789\nJane SSN: 487-65-4321\n")
         result = engine.classify_file(path)
         assert result.classification == Tier.RESTRICTED
 
@@ -60,7 +60,7 @@ class TestClassification:
         content = (
             "internal only\n"  # Confidential keyword
             "trade secret\n"   # Proprietary keyword
-            "SSN: 123-45-6789\n"  # Sensitive regex
+            "SSN: 523-45-6789\n"  # Sensitive regex
         )
         path = tmp_file(content)
         result = engine.classify_file(path)
@@ -97,12 +97,12 @@ class TestContextSensitive:
 class TestNoPiiInOutput:
     def test_findings_contain_no_ssn_values(self, engine, tmp_file):
         """S1 scenario: Findings never contain actual SSN values."""
-        path = tmp_file("SSN: 123-45-6789\nSSN: 987-65-4321\n")
+        path = tmp_file("SSN: 523-45-6789\nSSN: 487-65-4321\n")
         result = engine.classify_file(path)
         for finding in result.findings:
-            assert "123-45-6789" not in finding.context
-            assert "987-65-4321" not in finding.context
-            assert "123-45-6789" not in finding.description
+            assert "523-45-6789" not in finding.context
+            assert "487-65-4321" not in finding.context
+            assert "523-45-6789" not in finding.description
 
     def test_findings_contain_no_card_numbers(self, engine, tmp_file):
         """S1: Findings never contain actual card numbers."""

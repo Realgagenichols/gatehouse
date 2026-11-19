@@ -3,6 +3,18 @@ from __future__ import annotations
 
 from gatehouse.dlpguard.core.models import DetectionRule, Tier
 
+# Published example SSNs (advertising and documentation) — never real people's numbers.
+_EXAMPLE_SSNS = frozenset({"123-45-6789", "078-05-1120", "219-09-9999"})
+
+
+def _issuable_ssn(value: str) -> bool:
+    """False for numbers the SSA never issues (area 000/666/900-999, group 00, serial 0000)
+    and for published examples."""
+    area, group, serial = value.split("-")
+    return not (value in _EXAMPLE_SSNS or area in ("000", "666") or area.startswith("9")
+                or group == "00" or serial == "0000")
+
+
 RULES: list[DetectionRule] = [
     DetectionRule(
         name="SSN_DASHED",
@@ -11,6 +23,9 @@ RULES: list[DetectionRule] = [
         description="Social Security Number (XXX-XX-XXXX format)",
         pattern=r"\b\d{3}-\d{2}-\d{4}\b",
         human_description="Social Security Numbers (SSN)",
+        # Numbers that can never be issued, and the famous published examples, are test data
+        # — the same rule the firewall applies, so the two halves agree (UX re-check N6).
+        validator=lambda m, _code: _issuable_ssn(m.group()),
     ),
     DetectionRule(
         name="SSN_NODASH",

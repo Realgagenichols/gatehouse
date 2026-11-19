@@ -16,7 +16,7 @@ from gatehouse.dlpguard.core.allow import match_allow
 from gatehouse.dlpguard.core.config import load_policy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SSN_ROWS = "name,ssn\nAda,123-45-6789\nBob,234-56-7890\n"
+SSN_ROWS = "name,ssn\nAda,523-45-6789\nBob,234-56-7890\n"
 MENTIONS = "We never log an SSN, a social security number or a date of birth.\n"
 
 
@@ -62,7 +62,7 @@ class TestMentionsDoNotAsk:
 
     def test_summary_names_only_what_was_found_not_what_was_mentioned(self, tmp_path):
         path = tmp_path / "export.txt"
-        path.write_text(MENTIONS + "ssn 123-45-6789\n")
+        path.write_text(MENTIONS + "ssn 523-45-6789\n")
         verdict = evaluate_read(str(path))
         assert verdict.restricted_by_values is True
         assert verdict.summary == "1× Social Security Numbers (SSN)"
@@ -367,11 +367,11 @@ class TestClassifyVoice:
         assert "    2× Social Security Numbers (SSN) — lines 2, 3\n" in out
         assert "    1× CSV columns with PII headers (e.g. ssn, dob, account_number)\n" in out
         for internal in ("STRUCT_CSV_PII_HEADERS", "SSN_DASHED", "Extraction", "text_utf8",
-                         "occurrences", "123-45-6789"):
+                         "occurrences", "523-45-6789"):
             assert internal not in out
 
     def test_mentions_are_listed_apart_from_what_was_found(self, files, capsys):
-        (files / "mixed.txt").write_text(MENTIONS + "ssn 123-45-6789\n")
+        (files / "mixed.txt").write_text(MENTIONS + "ssn 523-45-6789\n")
         _, out, _ = _classify(capsys, "--no-color", str(files / "mixed.txt"))
         found, _, mentioned = out.partition("Mentioned, not found:")
         assert "1× Social Security Numbers (SSN)" in found
@@ -407,7 +407,7 @@ class TestClassifyVoice:
         assert ASKS in out
         for internal in ("STRUCT_CSV_PII_HEADERS", "SSN_DASHED", "text_utf8", "Restricted"):
             assert internal in out
-        assert "123-45-6789" not in out
+        assert "523-45-6789" not in out
 
     def test_paths_under_home_are_shown_with_a_tilde(self, isolated_home, capsys):
         path = isolated_home / "docs" / "notes.txt"

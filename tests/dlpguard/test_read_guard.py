@@ -100,7 +100,7 @@ class TestVerdict:
     def test_same_description_from_two_rules_is_summed_in_the_summary(self, tmp_path):
         path = tmp_path / "ids.txt"
         path.write_text(
-            "SSN list\n123-45-6789\n123456789 234567891 345678912\n",
+            "SSN list\n523-45-6789\n123456789 234567891 345678912\n",
         )
         verdict = evaluate_read(str(path))
         assert "4× Social Security Numbers (SSN)" in verdict.summary
@@ -108,7 +108,7 @@ class TestVerdict:
 
     def test_only_the_deciding_tier_is_summarised(self, tmp_path):
         path = tmp_path / "contract_notes.txt"   # Confidential by name
-        path.write_text("ssn 123-45-6789\n")
+        path.write_text("ssn 523-45-6789\n")
         verdict = evaluate_read(str(path))
         assert verdict.summary == "1× Social Security Numbers (SSN)"
 
@@ -211,7 +211,7 @@ class TestNeverRaises:
         from gatehouse.dlpguard.core.engine import ClassificationEngine
 
         def boom(self, *a, **k):
-            raise RuntimeError("matched 123-45-6789 in buffer")
+            raise RuntimeError("matched 523-45-6789 in buffer")
 
         monkeypatch.setattr(ClassificationEngine, "classify_file", boom)
 
@@ -221,8 +221,8 @@ class TestNeverRaises:
         assert [(r.rule, r.description) for r in verdict.reasons] == [
             ("error", "classification failed: RuntimeError"),
         ]
-        assert "123-45-6789" not in repr(verdict)
-        assert "123-45-6789" not in guard_mod.log_path().read_text()
+        assert "523-45-6789" not in repr(verdict)
+        assert "523-45-6789" not in guard_mod.log_path().read_text()
 
     def test_policy_crash_is_unknown(self, secret_file, monkeypatch):
         def boom(*a, **k):
