@@ -228,13 +228,21 @@ def test_a_hidden_false_positive_is_rejected(corpus, releases, tmp_path):
         ("sufficient_n", False),
         ("by_difficulty", {"overt": {"caught": 1, "total": 1}}),
         ("errored", ["not-a-specimen"]),
+        # The caveat flags: flipping one to `true` is how a caveat gets removed.
+        ("specimens_independent", True),
+        ("tiers_verified", True),
     ],
 )
 def test_each_derived_per_class_figure_is_recomputed(corpus, releases, tmp_path, field, value):
     """A rendered figure that is not `caught`/`missed` must still come from the verdicts."""
     path = _all_clean_document(corpus, tmp_path)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    entry = next(e for e in payload["per_class"] if e["sufficient_n"])
+    # A class that is large enough AND carries both caveats, so every parametrised value
+    # is a real change from what the producer wrote.
+    entry = next(
+        e for e in payload["per_class"]
+        if e["sufficient_n"] and not e["specimens_independent"] and not e["tiers_verified"]
+    )
     assert entry[field] != value
     entry[field] = value
     path.write_text(json.dumps(payload), encoding="utf-8")

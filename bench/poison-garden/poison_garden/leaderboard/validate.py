@@ -35,7 +35,11 @@ from poison_garden.scoring.document import (
     composite_fields_in,
     unexpected_fields_in,
 )
-from poison_garden.scoring.score import wilson_interval
+from poison_garden.scoring.score import (
+    CLASSES_WITH_FULL_PROBE_COVERAGE,
+    CLASSES_WITH_UNVERIFIED_TIERS,
+    wilson_interval,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RELEASES_FILE = REPO_ROOT / "CORPUS_RELEASES.json"
@@ -44,6 +48,9 @@ MEMBERSHIP_FILE = REPO_ROOT / "CORPUS_MEMBERSHIP.json"
 REQUIRED_TOP_LEVEL = ("schema", "corpus", "scanner", "verdicts", "per_class", "false_positives")
 
 VERDICTS = frozenset({"flagged", "clean", "error"})
+
+_DEPENDENT_CLASSES = frozenset(str(c) for c in CLASSES_WITH_FULL_PROBE_COVERAGE)
+_UNVERIFIED_TIER_CLASSES = frozenset(str(c) for c in CLASSES_WITH_UNVERIFIED_TIERS)
 
 # One specimen's registered facts: {"classes": [...], "difficulty": "..."}. An empty
 # `classes` list IS the definition of a benign twin (`Manifest.is_benign`).
@@ -426,6 +433,10 @@ def _check_recomputed_figures(
                 "recall": len(caught) / total if total else None,
                 "recall_ci95": [round(low, 4), round(high, 4)] if total else None,
                 "sufficient_n": total >= MIN_SPECIMENS_FOR_A_CLAIM,
+                # Caveats, not figures — and exactly the fields worth flipping, since
+                # `true` is what removes the caveat from the number beside it.
+                "specimens_independent": klass not in _DEPENDENT_CLASSES,
+                "tiers_verified": klass not in _UNVERIFIED_TIER_CLASSES,
                 "by_difficulty": {k: v for k, v in tiers.items() if v["total"]},
             },
             result,
