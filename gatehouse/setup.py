@@ -501,6 +501,12 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     if code == 0 and not args.dry_run:
         for message in restore_routed_later(Path.home(), os.environ, args.client):
             print(message)
+    gdir = config_dir(Path.home(), os.environ)
+    if code == 0 and not args.dry_run:
+        # Last-good copies are a cache of the firewall configs, and hold the same server
+        # tokens; the configs themselves are kept (as uninstall says), the copies are not.
+        for copy in gdir.glob(f"{args.client or '*'}.yaml.last-good"):
+            copy.unlink()
     servers_path, _, _ = _vet_paths(Path.home(), os.environ)
     if code == 0 and not args.dry_run and args.client is None and servers_path.exists():
         servers_path.unlink()  # it holds the servers' own env (tokens): do not leave it behind
