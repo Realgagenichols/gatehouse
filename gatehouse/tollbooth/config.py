@@ -16,6 +16,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from gatehouse.tollbooth.dlp import PATTERN_IDS
+from gatehouse.tollbooth.paths import display_path, shell_path  # noqa: F401 — re-exported
 from gatehouse.tollbooth.policy import Decision, Rule
 
 
@@ -27,6 +28,15 @@ class ConfigError(Exception):
 # server name. Rules may target it without declaring an upstream — it never
 # launches a process.
 VIRTUAL_SERVER = "claude"
+
+
+def _os_error_detail(exc: OSError) -> str:
+    """Why a file could not be read, without the errno or a repeated path."""
+    if isinstance(exc, PermissionError):
+        return "permission denied"
+    if isinstance(exc, IsADirectoryError):
+        return "it is a folder, not a file"
+    return (exc.strerror or "it could not be opened").lower()
 
 
 def _yaml_error_detail(exc: yaml.YAMLError) -> str:
@@ -148,6 +158,10 @@ class DlpConfig(BaseModel):
 
     enabled: bool = True
     overrides: dict[str, DlpOverride] = {}
+    # Suite R44: files Claude Code's file tools (Write, Edit, MultiEdit,
+    # NotebookEdit, Read) may handle without DLP — test fixtures, sample data.
+    # Globs; `~` expands. See dlp.path_is_exempt for the matching rules.
+    exempt_paths: list[str] = []
 
     @model_validator(mode="after")
     def _known_pattern_ids(self) -> "DlpConfig":
@@ -293,20 +307,32 @@ def _validate_gateway_config(raw: object, source: str) -> GatewayConfig:
     try:
         return GatewayConfig.model_validate(raw)
     except ValidationError as exc:
-        raise ConfigError(f"invalid {source}: {_render_validation_error(exc)}") from exc
+        raise ConfigError(f"{source} is not valid: {_render_validation_error(exc)}") from exc
 
 
 def load_config(path: str | Path) -> GatewayConfig:
-    """Load and validate a tollbooth.yaml. Raises ConfigError with a clear message."""
+    """Load and validate a firewall config. Raises ConfigError with a message
+    that says which file and what is wrong — location only, never values."""
+    return _load_config_bytes(path)[0]
+
+
+def _load_config_bytes(path: str | Path) -> tuple[GatewayConfig, bytes]:
+    """load_config, plus the exact bytes that were validated."""
     path = Path(path)
+    shown = display_path(path)
     try:
-        raw_text = path.read_text(encoding="utf-8")
+        raw_bytes = path.read_bytes()
+        raw_text = raw_bytes.decode("utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"the config file {shown} does not exist") from exc
     except OSError as exc:
-        raise ConfigError(f"cannot read config {path}: {exc}") from exc
+        raise ConfigError(
+            f"the config file {shown} cannot be read ({_os_error_detail(exc)})"
+        ) from exc
     except UnicodeDecodeError as exc:
         # Position only — never the offending bytes (Pattern 11).
         raise ConfigError(
-            f"config {path} is not valid UTF-8 (byte offset {exc.start})"
+            f"the config file {shown} is not valid UTF-8 text (byte {exc.start})"
         ) from exc
 
     try:
@@ -314,12 +340,17 @@ def load_config(path: str | Path) -> GatewayConfig:
     except yaml.YAMLError as exc:
         # Never interpolate the exception itself: PyYAML marks embed a snippet
         # of the offending source line, which may contain secrets.
-        raise ConfigError(f"malformed YAML in {path}: {_yaml_error_detail(exc)}") from exc
+        raise ConfigError(
+            f"the config file {shown} is not valid YAML: {_yaml_error_detail(exc)}"
+        ) from exc
 
     if not isinstance(raw, dict):
-        raise ConfigError(f"malformed YAML in {path}: top level must be a mapping")
+        raise ConfigError(
+            f"the config file {shown} is not valid YAML: it must be a set of "
+            "`key: value` settings"
+        )
 
-    config = _validate_gateway_config(raw, source=f"config {path}")
+    config = _validate_gateway_config(raw, source=f"the config file {shown}")
 
     for rule in config.policy.rules:
         if (
@@ -328,10 +359,84 @@ def load_config(path: str | Path) -> GatewayConfig:
             and rule.server not in config.servers
         ):
             raise ConfigError(
-                f"invalid config {path}: rule {rule.name!r} references "
-                f"undefined server {rule.server!r}"
+                f"the config file {shown} is not valid: rule {rule.name!r} names the "
+                f"server {rule.server!r}, which is not listed under `servers`"
             )
-    return config
+    return config, raw_bytes
+
+
+# -- last version that loaded (suite R49) ------------------------------------
+# A typo in the config must not switch the firewall off (observe) or block every
+# tool call (enforce). Each successful load in the hook or gateway keeps a copy
+# beside the config; when the config stops loading, that copy is used instead.
+
+
+def last_good_path(path: str | Path) -> Path:
+    path = Path(path)
+    return path.with_name(f"{path.name}.last-good")
+
+
+def remember_good(path: str | Path, current: bytes) -> None:
+    """Keep a private copy of a config that has just loaded: `current` is the
+    exact bytes that were validated — never a second read, which could pick up
+    a half-saved file. Rewritten only when the content changed; never raises —
+    a copy that cannot be written only means there is nothing to fall back to."""
+    path = Path(path)
+    target = last_good_path(path)
+    try:
+        try:
+            if target.read_bytes() == current:
+                return
+        except OSError:
+            pass
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(current)
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    except OSError:
+        return
+
+
+def load_config_or_last_good(path: str | Path) -> tuple[GatewayConfig, ConfigError | None]:
+    """(config, None) when `path` loads — and its copy is refreshed. When it
+    does not, (the last version that loaded, why the current one does not).
+    Raises the original ConfigError when there is no usable copy."""
+    try:
+        config, validated = _load_config_bytes(path)
+    except ConfigError as exc:
+        try:
+            return load_config(last_good_path(path)), exc
+        except ConfigError:
+            pass
+        raise
+    remember_good(path, validated)
+    return config, None
+
+
+def config_health(path: str | Path) -> tuple[str, str]:
+    """How a firewall config is doing, for `gatehouse status`:
+
+    ("ok", "")                — it loads;
+    ("using-last-good", why)  — it does not load, the last version that did is in use;
+    ("broken", why)           — it does not load and there is nothing to fall back to.
+
+    `why` is the load error in plain words (file and location, never values).
+    Read-only: never writes the copy."""
+    try:
+        load_config(path)
+        return "ok", ""
+    except ConfigError as exc:
+        why = str(exc)
+    try:
+        load_config(last_good_path(path))
+    except ConfigError:
+        return "broken", why
+    return "using-last-good", why
 
 
 def import_client_config(path: str | Path) -> tuple[GatewayConfig, list[str]]:
@@ -346,12 +451,14 @@ def import_client_config(path: str | Path) -> tuple[GatewayConfig, list[str]]:
     try:
         raw_text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise ConfigError(f"cannot read client config {path}: {exc}") from exc
+        raise ConfigError(
+            f"cannot read {display_path(path)} ({_os_error_detail(exc)})"
+        ) from exc
     try:
         raw = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         # JSONDecodeError messages are coordinates only — safe to interpolate.
-        raise ConfigError(f"malformed JSON in {path}: {exc}") from exc
+        raise ConfigError(f"{display_path(path)} is not valid JSON: {exc}") from exc
 
     # `or` (not .get default) so an empty mcpServers falls through to servers.
     entries = (raw.get("mcpServers") or raw.get("servers")) if isinstance(raw, dict) else None
@@ -391,7 +498,7 @@ def import_client_config(path: str | Path) -> tuple[GatewayConfig, list[str]]:
             "policy": {"default": "allow", "rules": []},
             "dlp": {"enabled": True},
         },
-        source=f"server entries in {path}",
+        source=f"the server list in {display_path(path)}",
     )
     return config, skipped
 
@@ -428,7 +535,7 @@ def render_starter_yaml(config: GatewayConfig) -> str:
     }
     body = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
     return (
-        "# tollbooth.yaml — generated by `tollbooth import`\n"
+        "# gatehouse gateway config — generated by `gatehouse gateway import`\n"
         "# Starter policy is permissive (default: allow) with DLP enabled.\n"
         "# Add deny/require-approval rules under policy.rules to tighten.\n"
         f"{body}"
@@ -452,7 +559,7 @@ def default_config_dir() -> Path:
 
 
 def default_audit_log() -> Path:
-    """The shared audit log every `init`-written config appends to."""
+    """The shared audit log every config `gatehouse setup` writes appends to."""
     return default_config_dir() / "audit.jsonl"
 
 
@@ -479,7 +586,15 @@ def config_digest(config: GatewayConfig) -> str:
     # swapped policy. Observe mode IS a different security posture, so it
     # changes the digest.
     exclude = {"mode"} if config.mode == "enforce" else None
-    canonical = json.dumps(config.model_dump(mode="json", exclude=exclude), sort_keys=True)
+    dumped = config.model_dump(mode="json", exclude=exclude)
+    # Same rule for fields added since: absent-by-default settings do not move
+    # the digest of a config that never used them.
+    if not dumped["dlp"]["exempt_paths"]:
+        del dumped["dlp"]["exempt_paths"]
+    for rule in dumped["policy"]["rules"]:
+        if rule["description"] is None:
+            del rule["description"]
+    canonical = json.dumps(dumped, sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 

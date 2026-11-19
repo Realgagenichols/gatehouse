@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, TextIO
 from gatehouse.tollbooth.audit import (
     AuditError,
     AuditLogger,
+    AuditUnreadable,
     audit_key_from_env,
     query_events,
     replay_session,
@@ -25,11 +26,15 @@ from gatehouse.tollbooth.config import (
     config_digest,
     default_audit_log,
     default_config_dir,
+    display_path,
     emit_client_config,
     gateway_version,
     import_client_config,
+    last_good_path,
     load_config,
+    load_config_or_last_good,
     render_starter_yaml,
+    shell_path,
 )
 from gatehouse.tollbooth.hook import emit_hooks_config, run_hook
 from gatehouse.tollbooth.pipeline import Pipeline
@@ -45,72 +50,100 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 DESCRIPTION = (
-    "A security gateway for AI agents: a transparent MCP proxy that "
-    "enforces policy, DLP, and audit on every tool call and result."
+    "The gatehouse firewall: checks every tool call and result against your rules, "
+    "masks secrets, and records what happened."
 )
 
 
-CONFIG_HELP = "Path to the gateway config (YAML)"
+CONFIG_HELP = "Path to the firewall config (YAML)"
+LOG_HELP = "Audit log to read (default: gatehouse's own, {})"
+
+# `gatehouse gateway <command>`: what each one is for. One source for the
+# parser's help and for `gateway_usage()`.
+GATEWAY_COMMANDS = {
+    "run": "Start the gateway: the MCP server your app talks to instead of its own servers",
+    "validate": "Check that a firewall config loads, and summarize what it does",
+    "emit-config": "Print the settings that point an app at the gateway, or Claude Code's hooks",
+    "import": "Write a starter firewall config from an app's existing MCP server list",
+    "auth": "Sign in to (or out of) a remote MCP server that uses OAuth",
+}
+
+
+def gateway_usage() -> str:
+    """The `gatehouse gateway --help` text: every command with what it does."""
+    width = max(len(name) for name in GATEWAY_COMMANDS)
+    rows = "\n".join(f"  {name.ljust(width)}  {text}" for name, text in GATEWAY_COMMANDS.items())
+    return (
+        "usage: gatehouse gateway <command> [options]\n\n"
+        "Run and manage the firewall for apps that use MCP servers (Claude Desktop, "
+        "Cursor).\n`gatehouse setup` does all of this for you; these are the pieces.\n\n"
+        f"{rows}\n\n"
+        "Run `gatehouse gateway <command> --help` for a command's options.\n"
+    )
 
 
 def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=DESCRIPTION)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    log_help = LOG_HELP.format(display_path(default_audit_log()))
 
-    run_parser = subparsers.add_parser("run", help="Run the gateway (stdio MCP server)")
+    def command(parent, name: str, text: str, **kwargs) -> argparse.ArgumentParser:
+        # The one-line summary doubles as the command's own --help description.
+        return parent.add_parser(name, help=text, description=text, **kwargs)
+
+    run_parser = command(subparsers, "run", GATEWAY_COMMANDS["run"])
     run_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
-    validate_parser = subparsers.add_parser("validate", help="Validate a gateway config")
+    validate_parser = command(subparsers, "validate", GATEWAY_COMMANDS["validate"])
     validate_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
-    emit_parser = subparsers.add_parser(
-        "emit-config", help="Emit the MCP client config pointing at the gateway"
-    )
+    emit_parser = command(subparsers, "emit-config", GATEWAY_COMMANDS["emit-config"])
     emit_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
     emit_parser.add_argument(
         "--claude-hooks",
         action="store_true",
-        help="Emit the Claude Code settings.json hooks block instead (R15)",
+        help="Print the hooks block for Claude Code's settings.json instead",
     )
 
-    hook_parser = subparsers.add_parser(
-        "hook", help="Claude Code hook adapter: evaluate one PreToolUse/PostToolUse event"
+    hook_parser = command(
+        subparsers, "hook", "Check one Claude Code tool call or result (run by Claude Code)"
     )
     hook_sub = hook_parser.add_subparsers(dest="hook_command", required=True)
     for kind, event_name in (("pre", "PreToolUse"), ("post", "PostToolUse")):
-        kind_parser = hook_sub.add_parser(
-            kind, help=f"Handle a {event_name} event (JSON on stdin)"
-        )
+        kind_parser = command(hook_sub, kind, f"Handle a {event_name} event (JSON on stdin)")
         kind_parser.add_argument(
             "-c", "--config", required=True, help=CONFIG_HELP
         )
 
-    import_parser = subparsers.add_parser(
-        "import", help="Bootstrap a gateway config from an existing MCP client config"
-    )
+    import_parser = command(subparsers, "import", GATEWAY_COMMANDS["import"])
     import_parser.add_argument(
         "client_config", help="Path to mcp.json / claude_desktop_config.json"
     )
     import_parser.add_argument(
-        "-o", "--output", default="gateway.yaml", help="Where to write the gateway config"
+        "-o", "--output", default="gateway.yaml",
+        help="Where to write the firewall config (default: gateway.yaml)",
     )
 
-    audit_parser = subparsers.add_parser(
-        "audit", help="Inspect the audit log: verify the chain, query, replay"
+    audit_parser = command(
+        subparsers, "audit", "Inspect the audit log: check it is intact, search it, replay it"
     )
     audit_sub = audit_parser.add_subparsers(dest="audit_command", required=True)
 
-    verify_parser = audit_sub.add_parser(
-        "verify", help="Verify the audit chain (uses TOLLBOOTH_AUDIT_KEY if set)"
+    verify_parser = command(
+        audit_sub, "verify",
+        "Check that nothing in the audit log was changed, removed or reordered "
+        "(uses GATEHOUSE_AUDIT_KEY if set)",
     )
-    verify_parser.add_argument("--log", required=True, help="Path to the audit JSONL log")
+    verify_parser.add_argument("--log", help=log_help)
 
-    query_parser = audit_sub.add_parser(
-        "query", help="Filter audit events; matching events emitted as JSONL"
+    query_parser = command(
+        audit_sub, "query", "Search the audit log; matching events are printed one per line (JSON)"
     )
-    query_parser.add_argument("--log", required=True, help="Path to the audit JSONL log")
-    query_parser.add_argument("--server", help="Exact upstream server name")
-    query_parser.add_argument("--tool", help="Exact (un-namespaced) tool name")
+    query_parser.add_argument("--log", help=log_help)
+    query_parser.add_argument(
+        "--server", help="Exact server name (`claude` for Claude Code's own tools)"
+    )
+    query_parser.add_argument("--tool", help="Exact tool name, without the server prefix")
     query_parser.add_argument(
         "--decision", choices=["allow", "deny", "require-approval"]
     )
@@ -124,17 +157,17 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
         help="Inclusive upper bound (naive = UTC)",
     )
 
-    replay_parser = audit_sub.add_parser(
-        "replay", help="Render one session's chronological call/result timeline"
+    replay_parser = command(
+        audit_sub, "replay", "Show one session's calls and results in order"
     )
     replay_parser.add_argument("session", help="Session id to replay")
-    replay_parser.add_argument("--log", required=True, help="Path to the audit JSONL log")
+    replay_parser.add_argument("--log", help=log_help)
 
     for name, help_text in (
         ("init", "Protect your installed agents: Claude Code, Claude Desktop, Cursor"),
         ("uninstall", "Undo `gatehouse setup` (keeps your configs and audit log)"),
     ):
-        onboard_parser = subparsers.add_parser(name, help=help_text)
+        onboard_parser = command(subparsers, name, help_text)
         onboard_parser.add_argument(
             "--client", choices=["claude-code", "claude-desktop", "cursor"],
             help="Only this client",
@@ -143,33 +176,30 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
         consent.add_argument("--yes", action="store_true", help="Apply without asking")
         consent.add_argument("--dry-run", action="store_true", help="Only show the plan")
 
-    report_parser = subparsers.add_parser(
-        "report", help="Summarize what the firewall saw — and what it would have stopped"
+    report_parser = command(
+        subparsers, "report",
+        "Summarize what gatehouse saw: what it stopped, asked about, or would have stopped",
     )
     source = report_parser.add_mutually_exclusive_group()
-    source.add_argument("--log", help="Audit JSONL log (default: the shared log `init` writes)")
-    source.add_argument("-c", "--config", help="Use this gateway config's audit.log")
+    source.add_argument("--log", help=log_help)
+    source.add_argument("-c", "--config", help="Report on the audit log this firewall config uses")
     report_parser.add_argument("--json", action="store_true", help="Emit one JSON object")
 
-    auth_parser = subparsers.add_parser(
-        "auth", help="Manage OAuth credentials for HTTP upstreams (N2)"
-    )
+    auth_parser = command(subparsers, "auth", GATEWAY_COMMANDS["auth"])
     auth_sub = auth_parser.add_subparsers(dest="auth_command", required=True)
 
-    login_parser = auth_sub.add_parser(
-        "login", help="Interactively authenticate an OAuth HTTP upstream (browser)"
+    login_parser = command(
+        auth_sub, "login", "Sign in to a remote MCP server in your browser"
     )
     login_parser.add_argument("server", help="Server name declared in the config")
     login_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
-    status_parser = auth_sub.add_parser(
-        "status", help="Show stored OAuth credential status (never token values)"
+    status_parser = command(
+        auth_sub, "status", "Show which remote servers are signed in (never the tokens)"
     )
     status_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
-    logout_parser = auth_sub.add_parser(
-        "logout", help="Delete stored OAuth credentials for a server"
-    )
+    logout_parser = command(auth_sub, "logout", "Delete the saved sign-in for a server")
     logout_parser.add_argument("server", help="Server name")
 
     return parser
@@ -181,6 +211,7 @@ def build_gateway(
     *,
     audit_key: bytes | None = None,
     audit_resume: tuple[int, str] | None = None,
+    config_path: str | Path | None = None,
 ) -> "Gateway":
     """Wire config into the runtime object graph (pipeline, upstreams, gateway).
 
@@ -190,7 +221,9 @@ def build_gateway(
     from gatehouse.tollbooth.proxy import Gateway
     from gatehouse.tollbooth.upstream import build_upstream
 
-    request_interceptors, result_interceptors = build_interceptors(config)
+    request_interceptors, result_interceptors = build_interceptors(
+        config, surface="gateway", config_path=config_path
+    )
     pipeline = Pipeline(
         request_interceptors=request_interceptors,
         result_interceptors=result_interceptors,
@@ -206,7 +239,10 @@ def build_gateway(
             path=config.audit.log,
         ),
     )
-    upstreams = {name: build_upstream(name, spec) for name, spec in config.servers.items()}
+    upstreams = {
+        name: build_upstream(name, spec, str(config_path) if config_path else None)
+        for name, spec in config.servers.items()
+    }
     return Gateway(upstreams=upstreams, pipeline=pipeline)
 
 
@@ -215,17 +251,19 @@ async def _serve(
     audit_stream: TextIO,
     audit_key: bytes | None,
     audit_resume: tuple[int, str] | None,
+    config_path: str | Path | None = None,
 ) -> None:
     gateway = build_gateway(
-        config, audit_stream, audit_key=audit_key, audit_resume=audit_resume
+        config, audit_stream, audit_key=audit_key, audit_resume=audit_resume,
+        config_path=config_path,
     )
     gateway.pipeline.audit.session_start(
         gateway_version=gateway_version(), config_digest=config_digest(config)
     )
     try:
         await gateway.start_upstreams()
-        log.info("gateway up: %d upstream(s), %d rule(s)",
-                 len(config.servers), len(config.policy.rules))
+        log.info("gateway up: %d of %d server(s) started, %d rule(s)",
+                 len(gateway.upstreams), len(config.servers), len(config.policy.rules))
         if config.mode == "observe":
             # R16: never let an observe-mode deploy pass for an enforcing one.
             log.warning(
@@ -250,7 +288,10 @@ def _open_audit_stream(config: GatewayConfig, stack: ExitStack) -> TextIO:
         return stack.enter_context(open(config.audit.log, "a", encoding="utf-8"))  # noqa: SIM115
     except OSError as exc:
         # Path-only message; OSError on open never echoes file contents.
-        raise ConfigError(f"cannot open audit log {config.audit.log}: {exc}") from exc
+        raise ConfigError(
+            f"the audit log {display_path(config.audit.log)} cannot be opened "
+            f"({(exc.strerror or 'unknown error').lower()})"
+        ) from exc
 
 
 def cmd_run(config_path: str) -> int:
@@ -258,7 +299,13 @@ def cmd_run(config_path: str) -> int:
 
     from gatehouse.tollbooth.upstream import UpstreamError
 
-    config = load_config(config_path)
+    # Suite R49: a config that stops loading must not take every server away.
+    config, stale = load_config_or_last_good(config_path)
+    if stale is not None:
+        log.warning(
+            "%s, so the last version that worked is in use. Check it with "
+            "`gatehouse gateway validate -c %s`.", stale, shell_path(config_path),
+        )
     # The chain spans gateway restarts (R8): with a log file the logger seeds
     # itself from the file's tail on its first write — and recovers from a
     # damaged tail there (suite R16) instead of refusing to start.
@@ -266,7 +313,9 @@ def cmd_run(config_path: str) -> int:
     with ExitStack() as stack:
         audit_stream = _open_audit_stream(config, stack)
         try:
-            anyio.run(_serve, config, audit_stream, audit_key_from_env(), audit_resume)
+            anyio.run(
+                _serve, config, audit_stream, audit_key_from_env(), audit_resume, config_path
+            )
         except UpstreamError as exc:
             print(f"gatehouse: {exc}", file=sys.stderr)
             return 1
@@ -299,7 +348,7 @@ def cmd_import(client_config_path: str, output: str) -> int:
     out_path = Path(output)
     if out_path.exists():
         # Never clobber an existing gateway config — it IS the security boundary.
-        raise ConfigError(f"refusing to overwrite existing {out_path}; move it first")
+        raise ConfigError(f"{out_path} already exists — move it, or pick another name with -o")
     config, skipped = import_client_config(client_config_path)
     try:
         # O_EXCL closes the check-then-write race; 0600 because the file may
@@ -309,49 +358,71 @@ def cmd_import(client_config_path: str, output: str) -> int:
             handle.write(render_starter_yaml(config))
     except OSError as exc:
         # Path-only message; OSError on open/write never echoes file contents.
-        raise ConfigError(f"cannot write {out_path}: {exc}") from exc
-    print(f"wrote {out_path}: {len(config.servers)} upstream server(s), dlp=on")
+        raise ConfigError(
+            f"cannot write {out_path} ({(exc.strerror or 'unknown error').lower()})"
+        ) from exc
+    print(f"wrote {out_path}: {len(config.servers)} server(s) behind the firewall, "
+          "secret detection on")
     for name in skipped:
         print(f"skipped {name!r}: entry has neither 'command' nor 'url'", file=sys.stderr)
     return 0
 
 
-def cmd_audit_verify(log_path: str) -> int:
+def _audit_log_path(log: str | None) -> Path:
+    """--log, else the suite's own audit log (suite R54)."""
+    return Path(log) if log else default_audit_log()
+
+
+def cmd_audit_verify(log: str | None) -> int:
+    log_path = _audit_log_path(log)
+    shown = display_path(log_path)
+    if log is None and not log_path.exists():
+        print(f"Nothing recorded yet — there is no audit log at {shown}.")
+        return 0
     key = audit_key_from_env()
     try:
         head = verify_chain(log_path, key=key)
-    except AuditError as exc:
-        # Tampered/unreadable log is a finding (exit 1), not a usage error (2).
+    except AuditUnreadable as exc:
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 1
-    mode = "hmac-sha256 (keyed)" if key else "sha256 (unkeyed)"
+    except AuditError as exc:
+        # Tampered log is a finding (exit 1), not a usage error (2).
+        print(
+            f"Audit log damaged: {exc}.\nThe log can no longer prove what happened: "
+            "events were changed, removed or reordered after they were written.",
+            file=sys.stderr,
+        )
+        if key:
+            print(
+                "(If GATEHOUSE_AUDIT_KEY changed since the log was written, that alone "
+                "causes this.)",
+                file=sys.stderr,
+            )
+        return 1
     if head.recovered:
         # Suite R16: the links hold, but the log was damaged and restarted —
         # events may be missing at each point. A finding (exit 1), never an OK.
         for run in head.recovered:
             print(
-                f"gatehouse: {log_path} line {run.line}: {run.skipped_lines} corrupt "
-                "line(s) — the chain was restarted after them; events written "
-                "there may be lost",
+                f"Audit log has a gap: {run.skipped_lines} damaged line(s) at line "
+                f"{run.line} of {shown} were skipped and logging carried on. Anything "
+                "recorded in them is lost.",
                 file=sys.stderr,
             )
         print(
-            f"CORRUPT (recovered): {head.events} event(s), head seq={head.seq} "
-            f"hash={head.digest}, mode={mode}. Review the damage, then archive "
-            "this log to start a clean chain.",
+            f"The other {head.events} events are intact. To start a clean log, move "
+            "this file aside.",
             file=sys.stderr,
         )
         return 1
-    if head.seq is None:
-        print(f"OK: 0 events, mode={mode}")
-    else:
+    count = "1 event" if head.events == 1 else f"{head.events} events"
+    print(f"Audit log intact: {count} ({shown}).")
+    if head.seq is not None:
+        protection = "keyed with GATEHOUSE_AUDIT_KEY" if key else "not keyed"
+        print(f"Last event: #{head.seq}, fingerprint {head.digest} ({protection}).")
         print(
-            f"OK: {head.events} event(s), head seq={head.seq} hash={head.digest}, "
-            f"mode={mode}"
-        )
-        print(
-            "record the head externally: a log truncated back to an earlier "
-            "event still verifies",
+            "Note: a log cut short at its end still checks out. To catch that, keep the "
+            "last event number and fingerprint somewhere else.",
             file=sys.stderr,
         )
     return 0
@@ -360,7 +431,7 @@ def cmd_audit_verify(log_path: str) -> int:
 def cmd_audit_query(args: argparse.Namespace) -> int:
     try:
         matched = query_events(
-            args.log,
+            _audit_log_path(args.log),
             server=args.server,
             tool=args.tool,
             decision=args.decision,
@@ -378,7 +449,7 @@ def cmd_audit_query(args: argparse.Namespace) -> int:
 
 def cmd_audit_replay(args: argparse.Namespace) -> int:
     try:
-        print(replay_session(args.log, args.session))
+        print(replay_session(_audit_log_path(args.log), args.session))
     except AuditError as exc:
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 1
@@ -393,7 +464,8 @@ def _report_log_path(args: argparse.Namespace) -> Path:
         log_path = load_config(args.config).audit.log
         if log_path is None:
             raise ConfigError(
-                f"{args.config} has no audit.log (events go to stderr) — nothing to report on"
+                f"{display_path(args.config)} sets no `audit.log`, so nothing was saved "
+                "to report on"
             )
         return Path(log_path)
     return default_audit_log()
@@ -401,8 +473,10 @@ def _report_log_path(args: argparse.Namespace) -> Path:
 
 def _report_config_hint(
     args: argparse.Namespace, digests: tuple[str, ...]
-) -> tuple[str | None, bool]:
-    """(config path(s) to name, whether to show the enforce hint at all).
+) -> tuple[str | None, bool, bool]:
+    """(config path(s) to name, whether to show the enforce hint at all,
+    whether a still-observing config belongs to a gateway app — which reads its
+    config once at start, so switching modes needs that app restarted).
 
     With -c: that config, hinted only while it is still in observe mode — once
     the user flips to enforce, the log's observe-era findings are history.
@@ -414,18 +488,27 @@ def _report_config_hint(
 
     if args.config:
         path = Path(args.config)
-        return show(path.resolve(), Path.home()), load_config(path).mode == "observe"
+        config = load_config(path)
+        observing_now = config.mode == "observe"
+        return show(path.resolve(), Path.home()), observing_now, (
+            observing_now and bool(config.servers)
+        )
     matches, observing, loadable = [], [], 0
+    gateway_observing = False
     for candidate in sorted(default_config_dir().glob("*.yaml")):
         if not candidate.is_file():
             continue  # a FIFO/dir named *.yaml would block or fail the read
         try:
             config = load_config(candidate)
         except ConfigError:
-            continue  # a broken config can't be the one that produced the events
+            try:  # the hook is running on the last version that loaded (suite R49)
+                config = load_config(last_good_path(candidate))
+            except ConfigError:
+                continue  # nothing loadable can't be what produced the events
         loadable += 1
         if config.mode == "observe":
             observing.append(show(candidate, Path.home()))
+            gateway_observing = gateway_observing or bool(config.servers)
             if config_digest(config) in digests:
                 matches.append(show(candidate, Path.home()))
     # Falling back to "whatever observes" is only a fair guess when the log is
@@ -433,16 +516,17 @@ def _report_config_hint(
     using_default_log = not args.log or Path(args.log).resolve() == default_audit_log().resolve()
     named = matches or (observing if using_default_log else [])
     if named:
-        return ", ".join(named), True
+        return ", ".join(named), True, gateway_observing
     if not using_default_log:
-        return None, True  # a foreign log: generic hint, no guessing
-    return None, loadable == 0
+        return None, True, False  # a foreign log: generic hint, no guessing
+    return None, loadable == 0, False
 
 
 def cmd_report(args: argparse.Namespace) -> int:
     from dataclasses import replace
 
     from gatehouse.tollbooth.report import (
+        NOTHING_YET,
         Integrity,
         read_events_tolerant,
         render_json,
@@ -452,16 +536,23 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     log_path = _report_log_path(args)
     if not log_path.exists():
-        raise AuditError(
-            f"no audit log at {log_path} — run your agent through gatehouse first"
-        )
+        if args.log:  # a path the user typed: say it is not there
+            raise AuditError(f"there is no audit log at {display_path(log_path)}")
+        # Suite R54: right after setup there is nothing to report — not an error.
+        if args.json:
+            print(render_json(summarize([]), Integrity(ok=True, detail="0 events"), None,
+                              show_hint=False))
+        else:
+            print(NOTHING_YET)
+        return 0
     try:
         head = verify_chain(log_path, key=audit_key_from_env())
-        detail = f"{head.events} event(s), head seq={head.seq}"
-        if head.recovered:
-            lost = sum(run.skipped_lines for run in head.recovered)
-            detail += f"; chain restarted after {lost} corrupt line(s)"
-        integrity = Integrity(ok=not head.recovered, detail=detail)
+        lost = sum(run.skipped_lines for run in head.recovered)
+        integrity = Integrity(
+            ok=not head.recovered,
+            detail="1 event" if head.events == 1 else f"{head.events} events",
+            recovered_lines=lost,
+        )
     except AuditError as exc:
         # Location-only message (path/line/seq) — never event contents.
         integrity = Integrity(ok=False, detail=str(exc))
@@ -470,9 +561,9 @@ def cmd_report(args: argparse.Namespace) -> int:
     events, unparsed = read_events_tolerant(log_path)
     integrity = replace(integrity, unparsed_lines=unparsed)
     summary = summarize(events)
-    hint, show_hint = _report_config_hint(args, summary.observed_digests)
+    hint, show_hint, restart_apps = _report_config_hint(args, summary.observed_digests)
     rendered = (render_json if args.json else render_text)(
-        summary, integrity, hint, show_hint=show_hint
+        summary, integrity, hint, show_hint=show_hint, restart_apps=restart_apps
     )
     sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
     return 0 if integrity.ok else 1
@@ -595,15 +686,16 @@ def cmd_auth_login(server: str, config_path: str) -> int:
         anyio.run(perform_login, server, spec.url, spec.auth)
     except OAuthFlowError as exc:
         # OAuthFlowError messages are sanitized (no codes/tokens) — safe to show.
-        print(f"gatehouse: login failed for {server!r}: {exc}", file=sys.stderr)
+        print(f"gatehouse: sign-in to {server!r} failed: {exc}", file=sys.stderr)
         return 1
-    except Exception as exc:  # noqa: BLE001 - type only; never echo a raw error
+    except Exception as exc:  # noqa: BLE001 - never echo a raw error; type to the log
+        log.error("login for %r raised %s", server, type(exc).__name__)
         print(
-            f"gatehouse: login failed for {server!r} ({type(exc).__name__})",
+            f"gatehouse: sign-in to {server!r} failed with an unexpected error; try again",
             file=sys.stderr,
         )
         return 1
-    print(f"gatehouse: authenticated {server!r}; token stored.")
+    print(f"gatehouse: signed in to {server!r}; the token is saved.")
     return 0
 
 
@@ -622,7 +714,10 @@ def cmd_auth_status(config_path: str) -> int:
     for name in oauth_servers:
         info = FileTokenStorage(name, strict=False).describe()
         if info is None:
-            print(f"{name}: not authenticated (run `gatehouse gateway auth login {name}`)")
+            print(
+                f"{name}: not signed in (run `gatehouse gateway auth login {name} "
+                f"-c {shell_path(config_path)}`)"
+            )
         else:
             refresh = "yes" if info["has_refresh_token"] else "no"
             print(

@@ -20,7 +20,7 @@ def shout(text: str) -> str:
 @app.tool()
 def leak() -> str:
     """Return a canned fake credential (exercises result-path DLP)."""
-    return "creds: AKIAIOSFODNN7EXAMPLE ok"
+    return "creds: AKIAIOSFODNN7REALKEY ok"
 
 
 if __name__ == "__main__":

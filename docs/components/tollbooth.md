@@ -8,6 +8,31 @@
 > patterns (`anthropic-api-key`, `openai-api-key`, `slack-token`, `stripe-key`, `google-api-key`, `jwt`,
 > `bearer-token`), quoted JSON/YAML assignments, a `chain-recovery` audit event (`audit verify` then exits 1),
 > and a `<log>.sessions/` index next to the audit log.
+>
+> **Changed in the suite (UX fixes) — where this README and the product differ, this list wins:**
+> - **Switching modes:** `gatehouse mode enforce|observe` (not a YAML edit). Claude Code follows on the next
+>   tool call; Claude Desktop and Cursor read the config when they start, so restart them.
+> - **Messages** say what happened, why, and what to do. A rule may carry `description:` ("what this guards
+>   against"), shown when it fires; the starter rules have one built in.
+> - **Example values never block:** AWS's documentation keys (`…EXAMPLE` / `…EXAMPLEKEY`), published test card
+>   numbers, SSNs that were never issued (and `123-45-6789`), and connection strings to localhost.
+> - **`dlp.exempt_paths: [globs]`** — Write/Edit/MultiEdit/NotebookEdit/Read on matching files skip secret
+>   detection (`~` expands; a folder covers everything under it; a relative pattern matches at any depth).
+>   Paths are matched as written, after normalising `..` — symlinks are not resolved.
+> - **Redacted results** carry a note for the model: how many values of which kinds were masked, and that the
+>   file itself is unchanged.
+> - **The gateway starts with the servers that work.** One that fails to start is logged (stderr and an
+>   `upstream-failed` audit event) and its tools are absent.
+> - **A config that stops loading** falls back to the last version that loaded, kept beside it as
+>   `<name>.yaml.last-good` (0600), with a notice. Without such a copy: observe allows with a notice, enforce
+>   blocks.
+> - **`gatehouse report`** counts read-guard asks and self-protection blocks (`suite-decision` audit events),
+>   lists servers that did not start, and prints "Nothing recorded yet" (exit 0) before any activity.
+> - **`gatehouse audit verify|query|replay`** default `--log` to `~/.config/gatehouse/audit.jsonl`; `verify`
+>   prints `Audit log intact: N events` or says what is damaged.
+> - **Names:** `GATEHOUSE_AUDIT_KEY` (the old `TOLLBOOTH_AUDIT_KEY` is still read); `gatehouse gateway import`
+>   writes `gateway.yaml`; the gateway announces itself to clients as `gatehouse`; the example plugin's marker
+>   is `[gatehouse: possible prompt-injection (…)]`; the hooks demo sentinel is `BLOCKED_BY_GATEHOUSE`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Realgagenichols/tollbooth/main/assets/header.svg" alt="tollbooth — a firewall + DLP + audit layer for AI agent tool traffic" width="860">

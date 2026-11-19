@@ -163,7 +163,7 @@ class FileTokenStorage:
             reason = (
                 str(exc)
                 if isinstance(exc, TokenStorageError)
-                else f"unreadable credential store ({type(exc).__name__})"
+                else "the saved sign-in file is damaged"
             )
             if self.strict and not for_write:
                 raise TokenStorageError(
@@ -339,8 +339,8 @@ class _LoopbackServer:
             self.server = _LoopbackHTTPServer(("127.0.0.1", port), Handler)
         except OSError as exc:
             raise OAuthFlowError(
-                f"cannot listen for the OAuth redirect on 127.0.0.1:{port} "
-                f"({type(exc).__name__}); is another login running?"
+                f"cannot listen for the sign-in redirect on 127.0.0.1:{port} "
+                f"({(exc.strerror or 'unknown error').lower()}); is another login running?"
             ) from None
         self.server.timeout = 1.0
 
@@ -424,7 +424,7 @@ def build_oauth_provider(
     redirect_uri = f"http://127.0.0.1:{config.callback_port}{CALLBACK_PATH}"
     metadata = OAuthClientMetadata(
         redirect_uris=[redirect_uri],
-        client_name="tollbooth",
+        client_name="gatehouse",
         # Empty scopes list → an unscoped request (None), per OAuth.
         scope=" ".join(config.scopes) if config.scopes else None,
         grant_types=["authorization_code", "refresh_token"],

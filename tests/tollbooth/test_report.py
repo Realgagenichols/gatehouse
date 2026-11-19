@@ -125,8 +125,7 @@ class TestRenderText:
             "would have blocked   no-curl-pipe-sh  ×1",
         ]
         last = text.rstrip().splitlines()[-1]
-        assert "mode: enforce" in last
-        assert "/home/u/.config/tollbooth/c.yaml" in last
+        assert last == "To start blocking these, run `gatehouse mode enforce`."
 
     def test_enforced_findings_use_past_tense(self):
         events = [make_event(decision="deny", reason_id="dlp:pan")]
@@ -143,19 +142,19 @@ class TestRenderText:
 
     def test_empty_log(self):
         text = render_text(summarize([]), Integrity(ok=True, detail="0 events"), None)
-        assert "No tool calls recorded yet" in text
+        assert text == "Nothing recorded yet — use your agent, then run this again.\n"
 
     def test_generic_hint_without_config_path(self):
         events = [make_event(reason_id="r", observed="deny")]
         last = render_text(summarize(events), OK, None).rstrip().splitlines()[-1]
-        assert "mode: enforce" in last
+        assert "gatehouse mode enforce" in last
 
     def test_broken_chain_is_prominent_and_summary_still_printed(self):
         events = [make_event(decision="deny", reason_id="r")]
         broken = Integrity(ok=False, detail="audit chain broken: /x line 3 — prev hash mismatch")
         text = render_text(summarize(events), broken, None)
         first = text.splitlines()[0]
-        assert "BROKEN" in first and "line 3" in first
+        assert first.startswith("⚠ Audit log damaged — ") and "line 3" in first
         assert finding_lines(text) == ["blocked  r  ×1"]
 
     @pytest.mark.parametrize("field", ["tool", "server", "reason_id"])
@@ -176,6 +175,7 @@ class TestRenderJson:
         assert data["calls"] == 1
         assert data["integrity"] == {
             "ok": True, "detail": "12 event(s), head seq=11", "unparsed_lines": 0,
+            "recovered_lines": 0,
         }
         assert data["findings"] == [
             {"kind": "block", "observed": True, "id": "r", "count": 1}
@@ -252,7 +252,7 @@ class TestOpusReportFindings:
         }
         text = render_text(summary, OK, None)
         assert "Nothing flagged" not in text
-        assert "skipped (fail-open)" in text
+        assert "Checks that could not run — these calls were NOT fully inspected:" in text
 
     # I2: C1 controls and bidi overrides are escaped too.
     @pytest.mark.parametrize("hostile", ["x\x9b31mRED", "a‮evil", "b⁦c"])

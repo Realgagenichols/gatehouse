@@ -137,12 +137,12 @@ class TestAuditEvents:
         pipeline.process_result(call, "nothing sensitive")
         assert events(stream) == []  # clean pass-through: no event
 
-        pipeline.process_result(call, "key AKIAIOSFODNN7EXAMPLE ssn 123-45-6789")
+        pipeline.process_result(call, "key AKIAIOSFODNN7REALKEY ssn 123-45-6780")
         [event] = events(stream)
         assert event["path"] == "result"
         assert event["decision"] == "allow"
         assert event["reason_id"] == "redacted:aws-access-key,ssn"
-        assert "AKIAIOSFODNN7EXAMPLE" not in stream.getvalue()
+        assert "AKIAIOSFODNN7REALKEY" not in stream.getvalue()
 
     def test_result_block_is_audited(self):
         from gatehouse.tollbooth.pipeline import BlockResult
@@ -239,7 +239,7 @@ class TestCorrelation:
         )
         call = ToolCall(server="fs", tool="read", args={}, call_id="call-abc")
         pipeline.evaluate_request(call)
-        pipeline.process_result(call, "key AKIAIOSFODNN7EXAMPLE")
+        pipeline.process_result(call, "key AKIAIOSFODNN7REALKEY")
         request_event, result_event = events(stream)
         assert request_event["path"] == "request"
         assert result_event["path"] == "result"
@@ -514,11 +514,11 @@ class TestPayloadRecording:
         pipeline = self.full_pipeline(stream, [DlpResultInterceptor()])
         call = ToolCall(server="fs", tool="read", args={"path": "/tmp/x"}, call_id="c1")
         pipeline.evaluate_request(call)
-        pipeline.process_result(call, "key AKIAIOSFODNN7EXAMPLE end")
+        pipeline.process_result(call, "key AKIAIOSFODNN7REALKEY end")
         request_event, result_event = events(stream)
         assert request_event["args"] == {"path": "/tmp/x"}
         assert "[REDACTED-IN-TRANSIT:aws-access-key]" in result_event["content"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in stream.getvalue()
+        assert "AKIAIOSFODNN7REALKEY" not in stream.getvalue()
 
     def test_full_mode_records_clean_result_content(self):
         from gatehouse.tollbooth.dlp import DlpResultInterceptor
@@ -555,12 +555,12 @@ class TestPayloadRecording:
             audit=AuditLogger(stream, record="full"),
         )
         pipeline.evaluate_request(
-            ToolCall(server="web", tool="post", args={"card": "4111111111111111"})
+            ToolCall(server="web", tool="post", args={"card": "4539578763621486"})
         )
         [event] = events(stream)
         assert event["decision"] == "deny"
         assert "args" not in event
-        assert "4111111111111111" not in stream.getvalue()
+        assert "4539578763621486" not in stream.getvalue()
 
     def test_denied_payload_dropped_even_if_caller_passes_it(self):
         from gatehouse.tollbooth.audit import AuditLogger
@@ -716,7 +716,7 @@ class TestQueryAndReplay:
 
         log = tmp_path / "audit.jsonl"
         self.write_mixed_log(log)
-        with pytest.raises(AuditError, match="no events"):
+        with pytest.raises(AuditError, match="nothing is recorded for session"):
             replay_session(log, "doesnotexist")
 
 
@@ -868,7 +868,7 @@ class TestObservedEvents:
     def _observed(self, logger, **overrides):
         fields = dict(
             path="request", server="s", tool="t", decision="allow", reason_id="dlp:pan",
-            args={"card": "4111111111111111"}, content="secret-content-sentinel",
+            args={"card": "4539578763621486"}, content="secret-content-sentinel",
             observed="deny",
         )
         fields.update(overrides)
@@ -888,7 +888,7 @@ class TestObservedEvents:
         [event] = events(stream)
         assert "args" not in event and "content" not in event
         raw = stream.getvalue()
-        assert "4111111111111111" not in raw
+        assert "4539578763621486" not in raw
         assert "secret-content-sentinel" not in raw
 
     def test_unobserved_allow_still_records_payload_in_full_mode(self):
@@ -898,7 +898,7 @@ class TestObservedEvents:
         self._observed(AuditLogger(stream, record="full"), observed=None)
         [event] = events(stream)
         assert "observed" not in event
-        assert event["args"] == {"card": "4111111111111111"}
+        assert event["args"] == {"card": "4539578763621486"}
 
     def test_mixed_v2_v3_log_verifies_queries_and_replays(self, tmp_path):
         from gatehouse.tollbooth.audit import query_events, replay_session, verify_chain

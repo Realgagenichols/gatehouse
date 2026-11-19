@@ -182,8 +182,8 @@ async def test_dead_upstream_does_not_poison_discovery():
     assert alive.isError is False
 
 
-async def test_start_upstreams_rollback_on_partial_failure():
-    """If the 2nd upstream fails to start, the 1st is closed, the 3rd never starts."""
+async def test_start_upstreams_skips_one_that_fails():
+    """If the 2nd upstream fails to start, the 1st keeps running and the 3rd still starts."""
 
     class TrackedUpstream(FakeUpstream):
         def __init__(self, name, fail=False):
@@ -204,10 +204,10 @@ async def test_start_upstreams_rollback_on_partial_failure():
     second = TrackedUpstream("b", fail=True)
     third = TrackedUpstream("c")
     gateway = make_gateway([first, second, third])
-    with pytest.raises(UpstreamError, match="'b'"):
-        await gateway.start_upstreams()
-    assert first.started and first.closed  # rolled back
-    assert third.started is False  # never reached
+    await gateway.start_upstreams()  # suite R48: the failure is skipped, not fatal
+    assert first.started and not first.closed
+    assert third.started is True
+    assert list(gateway.upstreams) == ["a", "c"] and list(gateway.failed) == ["b"]
 
 
 # Pattern 8: concurrent calls through one gateway map to the right responses
@@ -319,7 +319,7 @@ def make_dlp_gateway(upstream):
 class TestStructuredContent:
     # R7: structuredContent gets its own scanning pass
     async def test_secret_in_structured_content_redacted(self):
-        fake = StructuredFake({"note": "key AKIAIOSFODNN7EXAMPLE", "ok": True})
+        fake = StructuredFake({"note": "key AKIAIOSFODNN7REALKEY", "ok": True})
         gateway = make_dlp_gateway(fake)
         async with create_connected_server_and_client_session(gateway.server) as client:
             result = await client.call_tool("api_fetch", {})
@@ -329,14 +329,14 @@ class TestStructuredContent:
 
     # R4: a numeric leaf can't carry a redaction marker — result is withheld
     async def test_unredactable_structured_content_blocked(self):
-        fake = StructuredFake({"card": 4111111111111111})
+        fake = StructuredFake({"card": 4539578763621486})
         gateway = make_dlp_gateway(fake)
         async with create_connected_server_and_client_session(gateway.server) as client:
             result = await client.call_tool("api_fetch", {})
         assert result.isError is True
         message = result.content[0].text
         assert "withheld" in message
-        assert "4111111111111111" not in message
+        assert "4539578763621486" not in message
 
     async def test_clean_structured_content_untouched(self):
         fake = StructuredFake({"items": [1, 2, 3], "status": "fine"})
@@ -351,7 +351,7 @@ class TestStructuredContent:
     # delivering a tab-separated PAN raw while the text block was redacted.
     @pytest.mark.regression
     async def test_whitespace_separated_secret_in_leaf_still_redacted(self):
-        pan_with_tabs = "card 4111\t1111\t1111\t1111 ok"
+        pan_with_tabs = "card 4539\t5787\t6362\t1486 ok"
         fake = StructuredFake({"note": pan_with_tabs, "nested": [{"deep": pan_with_tabs}]})
         gateway = make_dlp_gateway(fake)
         async with create_connected_server_and_client_session(gateway.server) as client:
@@ -364,14 +364,14 @@ class TestStructuredContent:
     # needs redaction withholds the result (renaming would mutate API shape).
     @pytest.mark.regression
     async def test_secret_as_dict_key_withholds_result(self):
-        fake = StructuredFake({"AKIAIOSFODNN7EXAMPLE": "balance"})
+        fake = StructuredFake({"AKIAIOSFODNN7REALKEY": "balance"})
         gateway = make_dlp_gateway(fake)
         async with create_connected_server_and_client_session(gateway.server) as client:
             result = await client.call_tool("api_fetch", {})
         assert result.isError is True
         message = result.content[0].text
         assert "withheld" in message
-        assert "AKIAIOSFODNN7EXAMPLE" not in message
+        assert "AKIAIOSFODNN7REALKEY" not in message
 
     # Section-3 review W1: in-leaf redaction can't break JSON structure, so a
     # connection string is redacted (usable result), not false-blocked.
@@ -417,7 +417,7 @@ class TestEmbeddedResources:
             types.TextResourceContents(
                 uri="file:///tmp/creds.txt",
                 mimeType="text/plain",
-                text="key AKIAIOSFODNN7EXAMPLE end",
+                text="key AKIAIOSFODNN7REALKEY end",
             )
         )
         gateway = make_dlp_gateway(fake)
@@ -445,7 +445,7 @@ class TestEmbeddedResources:
             result = await client.call_tool("docs_fetch", {})
         assert result.isError is True
         message = result.content[0].text
-        assert "private-key-pem" in message
+        assert "a private key" in message
         assert "BEGIN RSA" not in message  # never echo the detected content
 
     # R12 scenario: blob resource passes through (never scan base64 — Pattern 12)
@@ -481,11 +481,11 @@ async def test_mixed_text_and_embedded_blocks_both_scanned():
         async def call_tool(self, tool, args):
             return types.CallToolResult(
                 content=[
-                    types.TextContent(type="text", text="a AKIAIOSFODNN7EXAMPLE"),
+                    types.TextContent(type="text", text="a AKIAIOSFODNN7REALKEY"),
                     types.EmbeddedResource(
                         type="resource",
                         resource=types.TextResourceContents(
-                            uri="file:///tmp/x", text="b AKIAIOSFODNN7EXAMPLE"
+                            uri="file:///tmp/x", text="b AKIAIOSFODNN7REALKEY"
                         ),
                     ),
                 ],

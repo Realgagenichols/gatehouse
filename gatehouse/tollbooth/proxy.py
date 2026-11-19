@@ -7,7 +7,6 @@ Every call runs the request pipeline; every result runs the result pipeline.
 
 import logging
 import uuid
-from contextlib import AsyncExitStack
 
 import mcp.types as types
 from mcp.server.lowlevel import Server
@@ -38,20 +37,40 @@ class Gateway:
         self.pipeline = pipeline
         # namespaced tool name -> (server name, original tool name)
         self._routes: dict[str, tuple[str, str]] = {}
+        # Servers that did not start (suite R48): name -> why, in plain words.
+        self.failed: dict[str, str] = {}
         self.server = self._build_server()
 
     # -- lifecycle ---------------------------------------------------------
 
     async def start_upstreams(self) -> None:
-        """Start all upstreams; on any failure, close the already-started ones."""
-        async with AsyncExitStack() as stack:
-            for upstream in self.upstreams.values():
+        """Start every upstream that will start (suite R48). One that fails is
+        reported — stderr and the audit log — and left out: its tools are
+        simply absent, and the rest are served. A cancellation still stops
+        everything: it is not a failure of one server."""
+        for name, upstream in list(self.upstreams.items()):
+            try:
                 await upstream.start()
-                stack.push_async_callback(upstream.aclose)
-            # All started — detach the callbacks so the upstreams stay running.
-            # The detached stack is intentionally discarded: shutdown is owned
-            # by Gateway.aclose() (every upstream's aclose is idempotent).
-            stack.pop_all()
+            except Exception as exc:
+                # UpstreamError messages are user-facing and sanitized; anything
+                # else may echo a command line, so only its TYPE is logged.
+                if isinstance(exc, UpstreamError):
+                    reason = str(exc)
+                else:
+                    log.error("upstream %r raised %s on start", name, type(exc).__name__)
+                    reason = f"server {name!r} did not start (unexpected error)"
+                log.error("%s — continuing without it; its tools are unavailable", reason)
+                self.failed[name] = reason
+                del self.upstreams[name]
+                try:
+                    if self.pipeline.audit is not None:
+                        self.pipeline.audit.upstream_failed(server=name, reason=reason)
+                except Exception as audit_exc:
+                    log.error("could not record that: %s", type(audit_exc).__name__)
+                try:
+                    await upstream.aclose()  # idempotent; frees a half-started server
+                except Exception as close_exc:
+                    log.warning("closing %r raised %s", name, type(close_exc).__name__)
 
     async def aclose(self) -> None:
         for upstream in self.upstreams.values():
@@ -97,6 +116,12 @@ class Gateway:
             await self._refresh_tools()
         route = self._routes.get(name)
         if route is None:
+            for server, reason in self.failed.items():
+                if name.startswith(f"{server}_"):
+                    return _error_result(
+                        f"gatehouse: {name} is unavailable — {reason}. Run `gatehouse "
+                        "status` for details."
+                    )
             return _error_result(f"gatehouse: unknown tool {name!r}.")
         server_name, tool_name = route
         call = ToolCall(
@@ -115,8 +140,8 @@ class Gateway:
             # Exception TYPE only (input-echo lesson); isolate to this call.
             log.error("call to %s/%s failed: %s", server_name, tool_name, type(exc).__name__)
             return _error_result(
-                f"gatehouse: call to upstream {server_name!r} failed "
-                f"({type(exc).__name__})."
+                f"gatehouse: the call to {server_name}/{tool_name} failed with an "
+                "unexpected error."
             )
 
         return self._process_result(call, result, request_observed=verdict.observed is not None)
@@ -167,7 +192,7 @@ class Gateway:
     # -- MCP server ----------------------------------------------------------
 
     def _build_server(self) -> Server:
-        server = Server("tollbooth")
+        server = Server("gatehouse")
 
         @server.list_tools()
         async def handle_list_tools() -> list[types.Tool]:

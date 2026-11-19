@@ -36,15 +36,15 @@ class TestLoadPlugins:
 
     # R13 scenario: broken plugin aborts startup
     def test_import_failure_names_plugin(self):
-        with pytest.raises(ConfigError, match="no_such_module:create.*import failed"):
+        with pytest.raises(ConfigError, match="no_such_module:create.*could not be imported"):
             load_plugins([spec("no_such_module:create")])
 
     def test_missing_factory_rejected(self):
-        with pytest.raises(ConfigError, match="not a callable factory"):
+        with pytest.raises(ConfigError, match="has no function named"):
             load_plugins([spec("tests.tollbooth.plugin_samples:does_not_exist")])
 
     def test_non_callable_factory_rejected(self):
-        with pytest.raises(ConfigError, match="not a callable factory"):
+        with pytest.raises(ConfigError, match="has no function named"):
             load_plugins([spec("tests.tollbooth.plugin_samples:NOT_A_FACTORY")])
 
     # R13 scenario: broken plugin aborts startup — error carries the exception
@@ -52,7 +52,7 @@ class TestLoadPlugins:
     def test_factory_failure_reports_type_never_message(self):
         with pytest.raises(ConfigError) as excinfo:
             load_plugins([spec("tests.tollbooth.plugin_samples:boom")])
-        assert "RuntimeError" in str(excinfo.value)
+        assert "raised an error" in str(excinfo.value) and "RuntimeError" not in str(excinfo.value)
         assert SENTINEL not in str(excinfo.value)
 
     def test_settings_never_echoed_in_errors(self):
@@ -126,7 +126,7 @@ class TestPluginWiring:
     # R13 scenario: broken plugin aborts startup (gateway never builds)
     def test_broken_plugin_aborts_before_proxying(self, tmp_path):
         bad = WIRED_CONFIG.replace("deny_tool", "boom")
-        with pytest.raises(ConfigError, match="boom.*RuntimeError"):
+        with pytest.raises(ConfigError, match="boom.*could not be set up"):
             self._gateway(tmp_path, bad)
 
     def test_validate_loads_plugins_and_reports_count(self, tmp_path, capsys):
@@ -304,7 +304,7 @@ class TestPromptInjectionDetector:
         pipeline, stream = self._pipeline(action="annotate")
         verdict = pipeline.process_result(self._call(), self.INJECTED)
         assert verdict.decision is Decision.ALLOW
-        assert verdict.content.startswith("[tollbooth: possible prompt-injection")
+        assert verdict.content.startswith("[gatehouse: possible prompt-injection")
         assert self.INJECTED in verdict.content  # original content intact below the marker
         [event] = [json.loads(line) for line in stream.getvalue().splitlines()]
         assert "prompt-injection:ignore-previous-instructions" in event["reason_id"]
@@ -334,7 +334,7 @@ class TestPromptInjectionDetector:
 
     # lessons.md: enum-like string options raise on unknown values
     def test_unknown_action_fails_at_load(self):
-        with pytest.raises(ConfigError, match="ValueError"):
+        with pytest.raises(ConfigError, match="could not be set up"):
             load_plugins([spec(self.PLUGIN, action="blok")])
 
     def test_multiple_heuristics_all_reported(self):

@@ -23,7 +23,7 @@ def make_app() -> FastMCP:
     @app.tool()
     def leak() -> str:
         """Return a canned fake credential (exercises result-path DLP)."""
-        return "creds: AKIAIOSFODNN7EXAMPLE ok"
+        return "creds: AKIAIOSFODNN7REALKEY ok"
 
     @app.tool()
     def echo_header(name: str, ctx: Context) -> str:

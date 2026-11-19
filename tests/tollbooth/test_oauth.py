@@ -131,7 +131,7 @@ class TestStorageRejection:
         await store.set_tokens(_token())  # establishes the dir at 0700
         store.path.write_text("{not json")
         store.path.chmod(0o600)
-        with pytest.raises(TokenStorageError, match="unreadable"):
+        with pytest.raises(TokenStorageError, match="the saved sign-in file is damaged"):
             await store.get_tokens()
 
     async def test_path_traversal_name_rejected(self):

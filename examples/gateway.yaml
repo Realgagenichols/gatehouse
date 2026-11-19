@@ -1,9 +1,10 @@
 # gatehouse gateway example config — exercises every matcher type.
 #
 # Layout:
-#   servers:   upstream MCP servers the gateway launches and wraps
+#   servers:   the MCP servers the gateway starts and puts behind the firewall
 #   policy:    ordered rules (first match wins) + default + failure mode
-#   audit_log: JSONL decision log (omit to log to stderr)
+#   dlp:       secret detection in tool calls and results
+#   audit:     the decision log (leave `log` out to write it to stderr)
 #
 # IMPORTANT: a rule with a `where:` block can only fire when the argument
 # field is PRESENT in the call. Negative matchers (not_prefix) combined with
@@ -67,7 +68,8 @@ policy:
         command:
           regex: "curl.*\\|\\s*sh"
 
-    # require-approval — blocked with an approvable message (distinct from deny)
+    # require-approval — Claude Code asks you; an app behind the gateway has no
+    # prompt, so there the call is blocked with a message saying so
     - name: shell-needs-approval
       action: require-approval
       server: shell
@@ -92,7 +94,7 @@ dlp:
     #   requests: allow
     #   results: allow
 
-# Plugins (M4): extra interceptors declared as `module:factory` import specs.
+# Plugins: extra checks declared as `module:factory` import specs.
 # They run AFTER the built-in policy and DLP stages, in the order listed, and
 # can only tighten a verdict (a non-allow short-circuits) — never loosen one.
 # Loading is fail-fast: a bad import, a factory that raises, or a name that
@@ -100,7 +102,7 @@ dlp:
 # supported — installing a package must not silently insert an interceptor.
 #
 # Uncomment to load the shipped reference prompt-injection detector. The module
-# must be importable by the tollbooth process — and the installed `gatehouse`
+# must be importable by the gatehouse process — and the installed `gatehouse`
 # console script does NOT put the current directory on sys.path. Run with
 # PYTHONPATH pointing at the repo root for this example
 # (`PYTHONPATH=/path/to/your/plugins gatehouse gateway run ...`), or pip-install your own
@@ -110,11 +112,11 @@ dlp:
 #     settings:
 #       action: annotate    # or: block
 
-# Tamper-evident JSONL trail (M3): every event hash-chains to the previous
-# one — `gatehouse audit verify` detects edits/deletions/reordering, and
-# TOLLBOOTH_AUDIT_KEY (env) upgrades the chain to HMAC. `record: full`
+# Tamper-evident log: every event is chained to the one before it, so
+# `gatehouse audit verify` detects edits, deletions and reordering. Set
+# GATEHOUSE_AUDIT_KEY (env) and the log cannot be re-chained without the key. `record: full`
 # additionally captures post-enforcement payloads (allowed-request args,
 # post-redaction results — never blocked traffic) for `gatehouse audit replay`.
 audit:
-  log: ./tollbooth-audit.jsonl
+  log: ./gatehouse-audit.jsonl
   record: metadata

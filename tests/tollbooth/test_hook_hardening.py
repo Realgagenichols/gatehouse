@@ -12,7 +12,7 @@ from gatehouse.tollbooth.config import VIRTUAL_SERVER
 from gatehouse.tollbooth.dlp import FILE_AUTHORING_SERVER
 from gatehouse.tollbooth.hook import run_hook
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+AWS_KEY = "AKIAIOSFODNN7REALKEY"
 PHONE = "(415) 555-0134"
 PASSWORD = "hunter2-Zq9!x"
 
@@ -93,7 +93,7 @@ class TestEnforceModeFalseDenials:
         out = run("pre", config, pre("Write", {"file_path": "/repo/README.md", "content": content}))
         assert decision(out) == "deny"
         reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-        assert "password-assignment" in reason
+        assert "a password" in reason and "phone" not in reason
         assert "us-phone" not in reason  # the PII finding is not what blocked it
         assert PASSWORD not in reason
 

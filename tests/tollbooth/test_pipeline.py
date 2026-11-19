@@ -69,7 +69,7 @@ class TestRequestPath:
             result = pipeline.evaluate_request(CALL)
         assert result.decision is Decision.DENY
         assert "boom" in caplog.text  # failure logged with interceptor name
-        assert "failed" in result.message.lower()
+        assert "could not run" in result.message
 
     # R4 scenario: configurable fail-open
     def test_crashing_interceptor_fails_open_when_configured(self, caplog):
@@ -181,7 +181,7 @@ class TestResultTree:
 
     def test_string_leaves_redacted_and_shape_preserved(self):
         pipeline, stream = self._pipeline_with_audit()
-        tree = {"note": "key AKIAIOSFODNN7EXAMPLE", "ok": True, "items": [1, 2]}
+        tree = {"note": "key AKIAIOSFODNN7REALKEY", "ok": True, "items": [1, 2]}
         verdict = pipeline.process_result_tree(CALL, tree)
         assert verdict.decision is Decision.ALLOW
         assert verdict.tree["note"] == "key [REDACTED-IN-TRANSIT:aws-access-key]"
@@ -201,7 +201,7 @@ class TestResultTree:
     # result — and the log must say DENY, never allow/redacted.
     def test_unredactable_numeric_leaf_audits_as_deny(self):
         pipeline, stream = self._pipeline_with_audit()
-        verdict = pipeline.process_result_tree(CALL, {"card": 4111111111111111})
+        verdict = pipeline.process_result_tree(CALL, {"card": 4539578763621486})
         assert verdict.decision is Decision.DENY
         assert verdict.tree is None
         assert "withheld" in verdict.message
@@ -213,16 +213,16 @@ class TestResultTree:
 
     def test_unredactable_dict_key_audits_as_deny(self):
         pipeline, stream = self._pipeline_with_audit()
-        verdict = pipeline.process_result_tree(CALL, {"AKIAIOSFODNN7EXAMPLE": "balance"})
+        verdict = pipeline.process_result_tree(CALL, {"AKIAIOSFODNN7REALKEY": "balance"})
         assert verdict.decision is Decision.DENY
         [event] = self._events(stream)
         assert event["decision"] == "deny"
         # The secret that triggered the withhold never reaches the log (S1).
-        assert "AKIAIOSFODNN7EXAMPLE" not in stream.getvalue()
+        assert "AKIAIOSFODNN7REALKEY" not in stream.getvalue()
 
     def test_block_override_on_tree_leaf_audits_as_deny(self):
         pipeline, stream = self._pipeline_with_audit(dlp={"overrides": {"pan": "block"}})
-        verdict = pipeline.process_result_tree(CALL, {"note": "card 4111111111111111"})
+        verdict = pipeline.process_result_tree(CALL, {"note": "card 4539578763621486"})
         assert verdict.decision is Decision.DENY
         [event] = self._events(stream)
         assert event["decision"] == "deny"
@@ -242,7 +242,7 @@ class TestDlpInPipeline:
         verdict = pipeline.process_result(CALL, "-----BEGIN RSA PRIVATE KEY-----")
         assert verdict.decision is Decision.DENY
         assert verdict.content is None
-        assert "private-key-pem" in verdict.message
+        assert "a private key" in verdict.message
 
     # R4 scenario: redaction failure blocks the result
     def test_redaction_failure_blocks_result(self, monkeypatch, caplog):
@@ -255,7 +255,7 @@ class TestDlpInPipeline:
         monkeypatch.setattr(tb_dlp, "scan", broken_scan)
         pipeline = Pipeline(result_interceptors=[DlpResultInterceptor()])
         with caplog.at_level(logging.ERROR):
-            verdict = pipeline.process_result(CALL, "key AKIAIOSFODNN7EXAMPLE here")
+            verdict = pipeline.process_result(CALL, "key AKIAIOSFODNN7REALKEY here")
         assert verdict.decision is Decision.DENY
         assert verdict.content is None  # never passed through unredacted
 
@@ -327,7 +327,7 @@ class TestObserveMode:
     """R16: observe mode evaluates everything, blocks/modifies nothing, and
     records what enforce mode would have done — in ONE place (the pipeline)."""
 
-    AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+    AWS_KEY = "AKIAIOSFODNN7REALKEY"
 
     def _pipeline(self, stream, **kwargs):
         from gatehouse.tollbooth.audit import AuditLogger
@@ -468,10 +468,10 @@ class TestObserveMode:
         from gatehouse.tollbooth.dlp import DlpResultInterceptor
 
         stream = io.StringIO()
-        tree = {"card": 4111111111111111}
+        tree = {"card": 4539578763621486}
         pipeline = self._pipeline(stream, result_interceptors=[DlpResultInterceptor()])
         verdict = pipeline.process_result_tree(CALL, tree)
-        assert (verdict.decision, verdict.tree) == (Decision.ALLOW, {"card": 4111111111111111})
+        assert (verdict.decision, verdict.tree) == (Decision.ALLOW, {"card": 4539578763621486})
         [event] = self._events(stream)
         assert (event["observed"], event["reason_id"]) == ("withhold", "withheld:pan")
 
@@ -517,7 +517,7 @@ class TestObserveMatchesEnforce:
     the two runs to each other, not each to a literal. Only the outcome
     (forwarded vs stopped) and the record of it may differ."""
 
-    AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+    AWS_KEY = "AKIAIOSFODNN7REALKEY"
     # enforce (decision, reason_id) -> what observe must record (observed, reason_id)
     _RESULT_REASON = staticmethod(lambda r: r.removeprefix("redacted:"))
 
@@ -556,7 +556,7 @@ class TestObserveMatchesEnforce:
         [
             {"path": "/tmp/x"},
             {"body": f"key {AWS_KEY}"},
-            {"body": "card 4111111111111111 and key " + AWS_KEY},
+            {"body": "card 4539578763621486 and key " + AWS_KEY},
         ],
         ids=["clean", "dlp-one", "dlp-two"],
     )
@@ -581,7 +581,7 @@ class TestObserveMatchesEnforce:
         [
             "plain text",
             f"key {AWS_KEY}",
-            f"key {AWS_KEY} card 4111 1111 1111 1111",  # two patterns in one leaf
+            f"key {AWS_KEY} card 4539 5787 6362 1486",  # two patterns in one leaf
             "-----BEGIN RSA PRIVATE KEY-----\nabc",
         ],
         ids=["clean", "redact", "redact-two", "block"],
@@ -598,7 +598,7 @@ class TestObserveMatchesEnforce:
             elif shape == "tree":
                 p.process_result_tree(CALL, {"k": content, "n": [1, 2], "m": {"x": content}})
             else:  # an unredactable numeric PAN withholds the whole tree
-                p.process_result_tree(CALL, {"k": content, "n": [1, 4111111111111111]})
+                p.process_result_tree(CALL, {"k": content, "n": [1, 4539578763621486]})
 
         enforce, observe = self._runs(
             lambda: {"result_interceptors": [

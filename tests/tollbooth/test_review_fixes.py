@@ -16,7 +16,7 @@ from gatehouse.tollbooth.report import read_events_tolerant
 
 pytestmark = pytest.mark.regression
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+AWS_KEY = "AKIAIOSFODNN7REALKEY"
 
 
 def write_config(tmp_path, extra=""):

@@ -33,6 +33,12 @@ _VERBS = {
     "withhold": ("would have withheld", "withheld"),
     "skip": ("skipped", "skipped"),  # fail-open: a stage that never inspected the call
 }
+# What the suite's own stages decided (suite R54): `suite-decision` events,
+# written by hook.record_suite_decision. Shown as "<stage> <verb> ×N".
+_SUITE_STAGES = {"read-guard": "Read guard", "self-protection": "Self-protection"}
+_SUITE_VERBS = {"ask": "asked", "deny": "blocked", "allow": "allowed"}
+NOTHING_YET = "Nothing recorded yet — use your agent, then run this again."
+ENFORCE_COMMAND = "gatehouse mode enforce"
 # reason_id prefixes whose remainder is a comma-joined list of pattern ids.
 # Policy rule names are never split — a rule name may itself contain a comma.
 _ID_LIST_PREFIXES = ("redacted:", "withheld:", "fail-open:")
@@ -43,6 +49,13 @@ class Finding:
     kind: str  # block | approval | redact | withhold
     observed: bool  # True = would have happened (observe mode); False = did happen
     id: str  # rule name, pattern id, or interceptor-failure:<stage>
+    count: int
+
+
+@dataclass(frozen=True)
+class SuiteCount:
+    stage: str  # read-guard | self-protection
+    decision: str  # ask | deny | allow
     count: int
 
 
@@ -61,13 +74,20 @@ class Summary:
     # Config digests of sessions holding observed findings: lets the CLI name
     # the config(s) that need `mode: enforce` without the log naming paths.
     observed_digests: tuple[str, ...]
+    # Read-guard and self-protection decisions, in a fixed order.
+    suite: tuple[SuiteCount, ...] = ()
+    # Gateway servers that did not start: (name, times).
+    upstream_failures: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
 class Integrity:
     ok: bool
-    detail: str  # verify_chain head summary, or its (location-only) error
+    detail: str  # how many events, or the (location-only) error
     unparsed_lines: int = 0  # lines that weren't JSON at all (skipped)
+    # Damaged lines a writer skipped before carrying on: the rest of the log
+    # checks out, but whatever those lines held is gone. Never `ok`.
+    recovered_lines: int = 0
 
 
 def read_events_tolerant(path: str | Path) -> tuple[list[object], int]:
@@ -180,7 +200,27 @@ def summarize(events: list[object]) -> Summary:
             and isinstance(e.get("config_digest"), str)
         }
     )
+    suite_counts: Counter[tuple[str, str]] = Counter()
+    failures: Counter[str] = Counter()
+    for event in events:
+        kind = event.get("event")
+        if kind == "suite-decision":
+            key = (_str(event, "stage"), _str(event, "decision"))
+            if key[0] in _SUITE_STAGES and key[1] in _SUITE_VERBS:
+                suite_counts[key] += 1  # type: ignore[index]
+            else:
+                malformed += 1
+        elif kind == "upstream-failed":
+            failures[_str(event, "server") or "?"] += 1
+    suite = tuple(
+        SuiteCount(stage=stage, decision=decision, count=suite_counts[(stage, decision)])
+        for stage in _SUITE_STAGES
+        for decision in _SUITE_VERBS
+        if suite_counts[(stage, decision)]
+    )
     return Summary(
+        suite=suite,
+        upstream_failures=tuple(sorted(failures.items(), key=lambda item: (-item[1], item[0]))),
         events=len(events),
         malformed=malformed,
         calls=len(requests),
@@ -213,39 +253,84 @@ def _minute_utc(ts: str | None) -> str:
     return parsed.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
 
 
-def _enforce_hint(config_hint: str | None) -> str:
-    where = f"in {_safe(config_hint)}" if config_hint else "in your tollbooth config"
-    return f"To enforce: set `mode: enforce` {where}, then restart your client."
+def _enforce_hint(restart_apps: bool) -> str:
+    hint = f"To start blocking these, run `{ENFORCE_COMMAND}`."
+    if restart_apps:
+        # Only the gateway reads its config once, at start; the Claude Code
+        # hook reads it on every call.
+        hint += (
+            " Claude Code follows at once; restart Claude Desktop or Cursor for it to "
+            "apply there."
+        )
+    return hint
+
+
+def _integrity_lines(integrity: Integrity) -> list[str]:
+    if integrity.ok:
+        detail = f" ({_safe(integrity.detail)})" if integrity.detail else ""
+        lines = [f"Audit log intact{detail}."]
+    elif integrity.recovered_lines:
+        lines = [
+            f"⚠ Audit log has a gap: {integrity.recovered_lines} damaged line(s) were "
+            "skipped and logging carried on. Anything recorded in them is lost."
+        ]
+    else:
+        lines = [
+            f"⚠ Audit log damaged — {_safe(integrity.detail)}.",
+            "  It may have been edited, so read the summary below with that in mind.",
+        ]
+    if integrity.unparsed_lines:
+        lines.append(f"  {integrity.unparsed_lines} line(s) could not be read and were skipped.")
+    return lines
 
 
 def render_text(
-    summary: Summary, integrity: Integrity, config_hint: str | None, *, show_hint: bool = True
+    summary: Summary,
+    integrity: Integrity,
+    config_hint: str | None,
+    *,
+    show_hint: bool = True,
+    restart_apps: bool = False,
 ) -> str:
     """show_hint=False when the producing config already enforces: the log's
-    observe-era findings are history, not a to-do."""
-    lines: list[str] = []
-    if integrity.ok:
-        lines.append(f"Audit chain verified ({_safe(integrity.detail)}).")
-    else:
-        lines.append(f"⚠ Audit chain BROKEN — {_safe(integrity.detail)}")
-        lines.append("  The summary below is built from a log that may have been altered.")
-    if integrity.unparsed_lines:
-        lines.append(f"  {integrity.unparsed_lines} line(s) could not be parsed and were skipped.")
+    observe-era findings are history, not a to-do — and are headed as such.
+    restart_apps: a gateway client (Claude Desktop, Cursor) is among the
+    configs still observing. config_hint is used by the JSON form only."""
+    lines = _integrity_lines(integrity)
     if summary.malformed:
         lines.append(
             f"⚠ {summary.malformed} event(s) could not be interpreted and were not counted."
         )
-    if summary.calls == 0 and not summary.findings:
-        lines.append("No tool calls recorded yet. Use your agent, then run `gatehouse report`.")
+    nothing = not (
+        summary.calls or summary.findings or summary.suite or summary.upstream_failures
+    )
+    if nothing:
+        if integrity.ok and not summary.malformed and not integrity.unparsed_lines:
+            return NOTHING_YET + "\n"
+        lines.append(NOTHING_YET)
         return "\n".join(lines) + "\n"
 
     window = f"{_minute_utc(summary.first_ts)} → {_minute_utc(summary.last_ts)} UTC"
     lines.append(f"{summary.calls} tool call(s) across {summary.sessions} session(s), {window}")
     lines.append("")
-    lines.append("Most-used tools:")
-    width = max((len(_safe(name)) for name, _ in summary.top_tools), default=0)
-    lines.extend(f"  {_safe(name).ljust(width)}  {n}" for name, n in summary.top_tools)
-    lines.append("")
+    if summary.top_tools:
+        lines.append("Most-used tools:")
+        width = max(len(_safe(name)) for name, _ in summary.top_tools)
+        lines.extend(f"  {_safe(name).ljust(width)}  {n}" for name, n in summary.top_tools)
+        lines.append("")
+    if summary.suite:
+        lines.extend(
+            f"{_SUITE_STAGES[c.stage]} {_SUITE_VERBS[c.decision]} ×{c.count}"
+            for c in summary.suite
+        )
+        lines.append("")
+    if summary.upstream_failures:
+        lines.append("Servers that did not start (their tools were unavailable):")
+        width = max(len(_safe(name)) for name, _ in summary.upstream_failures)
+        lines.extend(
+            f"  {_safe(name).ljust(width)}  ×{n}" for name, n in summary.upstream_failures
+        )
+        lines.append("")
 
     observed = [f for f in summary.findings if f.observed]
     enforced = [f for f in summary.findings if not f.observed and f.kind != "skip"]
@@ -254,7 +339,11 @@ def render_text(
         lines.append(f"Nothing flagged across {summary.calls} tool call(s).")
         return "\n".join(lines) + "\n"
     if observed:
-        lines.append("Observe mode — these were recorded, not stopped:")
+        lines.append(
+            "Observe mode — these were recorded, not stopped:"
+            if show_hint
+            else "Earlier, in observe mode — recorded at the time, not stopped:"
+        )
         lines.extend(_finding_rows(observed))
         lines.append("")
     if enforced:
@@ -262,22 +351,32 @@ def render_text(
         lines.extend(_finding_rows(enforced))
         lines.append("")
     if skipped:
-        lines.append("Checks skipped (fail-open) — these calls were NOT fully inspected:")
+        lines.append("Checks that could not run — these calls were NOT fully inspected:")
         lines.extend(_finding_rows(skipped))
         lines.append("")
     if observed and show_hint:
-        lines.append(_enforce_hint(config_hint))
+        lines.append(_enforce_hint(restart_apps))
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def render_json(
-    summary: Summary, integrity: Integrity, config_hint: str | None, *, show_hint: bool = True
+    summary: Summary,
+    integrity: Integrity,
+    config_hint: str | None,
+    *,
+    show_hint: bool = True,
+    restart_apps: bool = False,
 ) -> str:
     data = asdict(summary)
     data["top_tools"] = [{"tool": name, "calls": n} for name, n in summary.top_tools]
     data["integrity"] = asdict(integrity)
     data["enforce_hint"] = (
-        {"config": config_hint, "set": {"mode": "enforce"}}
+        {
+            "command": ENFORCE_COMMAND,
+            "restart_apps": restart_apps,
+            "config": config_hint,
+            "set": {"mode": "enforce"},
+        }
         if show_hint and any(f.observed for f in summary.findings)
         else None
     )
