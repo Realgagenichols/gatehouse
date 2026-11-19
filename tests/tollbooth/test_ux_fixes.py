@@ -263,9 +263,12 @@ class TestGatewayWording:
         loaded = load_config(config)
         assert [r.description for r in loaded.policy.rules] == [
             None, None, "touching the production database", None]
-        bare = load_config(write_config(home, "policy:\n  default: allow\n", name="b.yaml")[0])
+        old = "policy:\n  rules:\n    - {name: r, action: deny, server: claude, tool: Bash}\n"
+        bare = load_config(write_config(home, old, name="b.yaml")[0])
         dumped = bare.model_dump(mode="json", exclude={"mode"})
-        del dumped["dlp"]["exempt_paths"]  # the pre-R44 shape
+        del dumped["dlp"]["exempt_paths"]  # the shape before these fields existed
+        (rule,) = dumped["policy"]["rules"]
+        del rule["description"]
         import hashlib
 
         legacy = hashlib.sha256(json.dumps(dumped, sort_keys=True).encode()).hexdigest()
