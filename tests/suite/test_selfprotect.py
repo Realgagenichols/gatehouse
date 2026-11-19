@@ -16,6 +16,19 @@ def home(tmp_path):
     return h
 
 
+def _wire(settings_dir, home=None, name="settings.json"):
+    """Settings that run gatehouse's hooks — the file self-protection must not let go."""
+    import json
+
+    home = home or settings_dir.parent
+    cmd = f"/x/bin/gatehouse hook {{k}} -c {home}/.config/gatehouse/claude-code.yaml"
+    hooks = {e: [{"matcher": "*", "hooks": [{"type": "command", "command": cmd.format(k=k)}]}]
+             for e, k in (("PreToolUse", "pre"), ("PostToolUse", "post"))}
+    (settings_dir / name).write_text(json.dumps({"hooks": hooks}))
+    if name == "settings.json":
+        (settings_dir / "settings.local.json").write_text(json.dumps({"hooks": hooks}))
+
+
 def ev(tool, cwd=None, **tool_input):
     event = {"tool_name": tool, "tool_input": tool_input}
     if cwd is not None:
@@ -62,6 +75,7 @@ def test_xdg_config_home_moves_the_protected_dir(home, tmp_path):
 
 
 def test_user_claude_settings_are_denied_project_settings_ask(home):
+    _wire(home / ".claude")
     assert decide(ev("Edit", file_path=str(home / ".claude" / "settings.json")), home) == "deny"
     assert decide(ev("Write", file_path=str(home / ".claude" / "settings.local.json")), home) \
         == "deny"
@@ -72,6 +86,7 @@ def test_user_claude_settings_are_denied_project_settings_ask(home):
 def test_claude_config_dir_override_is_honoured(home, tmp_path):
     alt = tmp_path / "alt-claude"
     alt.mkdir()
+    _wire(alt, home)
     env = {"CLAUDE_CONFIG_DIR": str(alt)}
     # A settings.json in the relocated user dir is the one carrying the hooks: deny — even
     # though its directory is not named `.claude` (the original test expected None here, which
@@ -80,6 +95,7 @@ def test_claude_config_dir_override_is_honoured(home, tmp_path):
     assert decide(ev("Edit", file_path=str(target)), home, env) == "deny"
     alt_dot = tmp_path / ".claude"
     alt_dot.mkdir()
+    _wire(alt_dot, home)
     env = {"CLAUDE_CONFIG_DIR": str(alt_dot)}
     assert decide(ev("Edit", file_path=str(alt_dot / "settings.json")), home, env) == "deny"
 
@@ -156,6 +172,7 @@ def test_malformed_events_get_no_opinion(home):
 @pytest.mark.regression
 @pytest.mark.skipif(sys.platform != "darwin", reason="case-insensitive filesystem semantics")
 def test_case_variants_of_protected_paths_are_caught_on_macos(home):
+    _wire(home / ".claude")
     assert decide(ev("Edit", file_path=str(home / ".CONFIG" / "Gatehouse" / "claude-code.yaml")),
                   home) == "deny"
     assert decide(ev("Write", file_path=str(home / ".claude" / "Settings.json")), home) == "deny"
@@ -168,7 +185,7 @@ def test_case_variants_of_protected_paths_are_caught_on_macos(home):
 def test_symlinked_user_settings_are_still_protected(home):
     real = home / "dotfiles" / "claude" / "settings.json"
     real.parent.mkdir(parents=True)
-    real.write_text("{}")
+    _wire(real.parent, home, name="settings.json")
     (home / ".claude" / "settings.json").symlink_to(real)
     assert decide(ev("Edit", file_path=str(home / ".claude" / "settings.json")), home) == "deny"
     assert decide(ev("Edit", file_path=str(real)), home) == "deny"
@@ -201,3 +218,75 @@ def test_bash_on_any_claude_settings_file_asks(home):
 def test_grep_or_glob_over_a_parent_of_the_config_dir_asks(home):
     assert decide(ev("Grep", path=str(home / ".config"), pattern="token"), home) == "ask"
     assert decide(ev("Glob", path=str(home), pattern="**/*.yaml"), home) == "ask"
+
+
+# -- R46: editing Claude settings asks when gatehouse's hooks survive the edit ------------
+
+
+def _wired_settings(home):
+    import json
+
+    cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
+    cmd = f"/x/bin/gatehouse hook {{k}} -c {cfg}"
+    data = {"permissions": {"allow": []}, "hooks": {
+        "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command",
+                                                     "command": cmd.format(k="pre")}]}],
+        "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command",
+                                                      "command": cmd.format(k="post")}]}]}}
+    path = home / ".claude" / "settings.json"
+    path.write_text(json.dumps(data, indent=2))
+    return path, data
+
+
+def test_edit_that_keeps_the_hooks_asks(home):
+    path, _ = _wired_settings(home)
+    v = check(ev("Edit", file_path=str(path), old_string='"allow": []',
+                 new_string='"allow": ["Bash(npm test:*)"]'), home, {})
+    assert v.decision == "ask" and "hooks stay in place" in v.reason
+
+
+def test_write_that_keeps_the_hooks_asks(home):
+    import json
+
+    path, data = _wired_settings(home)
+    data["model"] = "opus"
+    assert decide(ev("Write", file_path=str(path), content=json.dumps(data)), home) == "ask"
+
+
+def test_edit_that_removes_a_hook_is_denied(home):
+    path, _ = _wired_settings(home)
+    text = path.read_text()
+    v = check(ev("Edit", file_path=str(path), old_string=" hook pre ", new_string=" hook xx "),
+              home, {})
+    assert v.decision == "deny" and "remove" in v.reason and text == path.read_text()
+
+
+@pytest.mark.parametrize("change", [
+    {"disableAllHooks": True}, {"hooks": {}},
+])
+def test_write_that_disables_or_drops_hooks_is_denied(home, change):
+    import json
+
+    path, data = _wired_settings(home)
+    assert decide(ev("Write", file_path=str(path), content=json.dumps({**data, **change})),
+                  home) == "deny"
+
+
+def test_multiedit_is_judged_on_the_final_content(home):
+    path, _ = _wired_settings(home)
+    edits = [{"old_string": '"allow": []', "new_string": '"allow": ["x"]'},
+             {"old_string": " hook post ", "new_string": " hook gone "}]
+    assert decide(ev("MultiEdit", file_path=str(path), edits=edits), home) == "deny"
+
+
+def test_an_edit_that_cannot_be_applied_is_denied(home):
+    path, _ = _wired_settings(home)
+    assert decide(ev("Edit", file_path=str(path), old_string="NOT IN FILE", new_string="x"),
+                  home) == "deny"
+
+
+def test_unwired_user_settings_ask(home):
+    path = home / ".claude" / "settings.json"
+    path.write_text("{}")
+    assert decide(ev("Edit", file_path=str(path), old_string="{}", new_string='{"a": 1}'),
+                  home) == "ask"

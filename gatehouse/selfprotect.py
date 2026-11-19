@@ -136,8 +136,7 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
                                    "allowed from the agent; edit it yourself if you mean to.")
         if _is_user_settings(literal, target, user_settings_dir) or _is_claude_settings(target):
             if _is_user_settings(literal, target, user_settings_dir):
-                return Verdict("deny", f"gatehouse: {tool} of {_show(target, home)} is not allowed "
-                                       "from the agent — it carries the hooks that run gatehouse.")
+                return _settings_edit_verdict(tool, tool_input, target, ours, home)
             return Verdict("ask", f"gatehouse: the agent wants to change Claude Code settings in "
                                   f"{_show(target, home)}, which can add or disable hooks.")
         return None
@@ -170,6 +169,69 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
         ):
             return Verdict("ask", "gatehouse: this command touches Claude Code's hook settings.")
     return None
+
+
+def _our_hooks(settings: object, ours: Path) -> set[str]:
+    """Which gatehouse hook events ("pre"/"post") these settings run against our config dir."""
+    if not isinstance(settings, dict):
+        return set()
+    from gatehouse.tollbooth.onboard import _tollbooth_hooks
+
+    return {kind for kind, path, _binary in _tollbooth_hooks(settings)
+            if _is_within(Path(path).resolve(strict=False), ours)}
+
+
+def _after_edit(tool: str, tool_input: Mapping[str, object], current: str | None) -> str | None:
+    """The settings file's content after this edit, or None when it cannot be worked out."""
+    if tool == "Write":
+        content = tool_input.get("content")
+        return content if isinstance(content, str) else None
+    if current is None:
+        return None
+    edits = tool_input.get("edits") if tool == "MultiEdit" else [tool_input]
+    if not isinstance(edits, list):
+        return None
+    text = current
+    for edit in edits:
+        if not isinstance(edit, Mapping):
+            return None
+        old, new = edit.get("old_string"), edit.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or not old or old not in text:
+            return None
+        text = text.replace(old, new) if edit.get("replace_all") else text.replace(old, new, 1)
+    return text
+
+
+def _settings_edit_verdict(tool: str, tool_input: Mapping[str, object], target: Path,
+                           ours: Path, home: Path) -> Verdict:
+    """The agent editing the user's Claude settings (R46): fine to ASK when gatehouse's hooks
+    survive the edit — users routinely have Claude add a permission — but never when the result
+    would drop a gatehouse hook or switch hooks off."""
+    import json
+
+    shown = _show(target, home)
+    try:
+        current = target.read_text(encoding="utf-8")
+    except OSError:
+        current = None
+    try:
+        before = _our_hooks(json.loads(current), ours) if current is not None else set()
+    except ValueError:
+        before = set()
+    if not before:
+        return Verdict("ask", f"gatehouse: the agent wants to change {shown}.")
+    after_text = _after_edit(tool, tool_input, current)
+    try:
+        after = json.loads(after_text) if after_text is not None else None
+    except ValueError:
+        after = None
+    if (isinstance(after, dict) and _our_hooks(after, ours) >= before
+            and after.get("disableAllHooks") is not True):
+        return Verdict("ask", f"gatehouse: the agent wants to change {shown} "
+                              "(gatehouse's hooks stay in place).")
+    return Verdict("deny", f"gatehouse: this change to {shown} would remove or switch off "
+                           "the hooks that run gatehouse, so the agent may not make it. Make the "
+                           "change yourself in an editor if you mean to.")
 
 
 def _admin_verb(command: str) -> str | None:
