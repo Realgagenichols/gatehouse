@@ -17,6 +17,7 @@ import contextlib
 import os
 import re
 import shlex
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +32,13 @@ READ_TOOLS = {"Read": "file_path", "Grep": "path", "Glob": "path"}
 # `gatehouse setup|uninstall|mode` change what protects the session: the human runs them.
 _ADMIN_VERB = re.compile(r"(?:^|[\s;&|(`$])(?:\S*/)?gatehouse\s+(setup|uninstall|mode)\b")
 # Settings keys that turn every hook off without touching our entries.
-_DISABLE_HOOKS = re.compile(r"disableAllHooks")
+_DISABLE_HOOKS = re.compile(r"disableAllHooks", re.IGNORECASE)
+# Any Claude Code settings file named in a shell command (user or project, json or local).
+_SETTINGS_IN_TEXT = re.compile(r"\.claude/settings(?:\.local)?\.json", re.IGNORECASE)
+_SETTINGS_NAMES = ("settings.json", "settings.local.json")
+# macOS (APFS/HFS+) and Windows match file names case-insensitively: `~/.CONFIG/Gatehouse`
+# IS the protected directory there, so every comparison folds case (cold review HIGH-2).
+_CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
 
 
 @dataclass(frozen=True)
@@ -54,21 +61,57 @@ def claude_dir(home: Path, env: Mapping[str, str]) -> Path:
     return Path(override) if os.path.isabs(override) else home / ".claude"
 
 
-def _resolve(raw: str, cwd: Path | None, home: Path) -> Path:
+def _absolute(raw: str, cwd: Path | None, home: Path) -> Path:
     path = Path(home / raw[2:]) if raw.startswith("~/") else Path(raw)
     if not path.is_absolute():
         path = (cwd or Path.cwd()) / path
+    return Path(os.path.normpath(path))
+
+
+def _resolve(raw: str, cwd: Path | None, home: Path) -> Path:
     # resolve() follows symlinks, so `ln -s ~/.config/gatehouse x; edit x/…` is still caught.
-    return path.resolve(strict=False)
+    return _absolute(raw, cwd, home).resolve(strict=False)
+
+
+def _fold(text: str) -> str:
+    return text.casefold() if _CASE_INSENSITIVE else text
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def _is_within(path: Path, root: Path) -> bool:
+    """True if `path` is `root` or inside it — by name (case folded where the filesystem
+    folds case) and by identity: any existing ancestor that IS root on disk counts, which
+    catches case variants and hard or symbolic links the string comparison cannot see."""
     root = root.resolve(strict=False)
-    return path == root or path.is_relative_to(root)
+    p, r = _fold(str(path)), _fold(str(root))
+    if p == r or p.startswith(r.rstrip(os.sep) + os.sep):
+        return True
+    if root.exists():
+        return any(_same_file(a, root) for a in (path, *path.parents) if a.exists())
+    return False
 
 
 def _is_claude_settings(path: Path) -> bool:
-    return path.name in ("settings.json", "settings.local.json") and path.parent.name == ".claude"
+    return _fold(path.name) in _SETTINGS_NAMES and _fold(path.parent.name) == ".claude"
+
+
+def _is_user_settings(raw: Path, target: Path, user_dir: Path) -> bool:
+    """The user-level settings files that carry gatehouse's hooks — however they are reached:
+    the literal path, a case variant, or the dotfiles file a symlinked settings.json points to
+    (cold review HIGH-3)."""
+    for name in _SETTINGS_NAMES:
+        settings = user_dir / name
+        if _fold(str(target)) == _fold(str(settings.resolve(strict=False))):
+            return True
+        if settings.exists() and (_same_file(target, settings) or _same_file(raw, settings)):
+            return True
+    return _is_claude_settings(raw) and _is_within(raw.parent, user_dir)
 
 
 def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Verdict | None:
@@ -87,11 +130,12 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
         if not isinstance(raw, str) or not raw:
             return None
         target = _resolve(raw, cwd, home)
+        literal = _absolute(raw, cwd, home)
         if _is_within(target, ours):
             return Verdict("deny", f"gatehouse: {tool} of gatehouse's own configuration is not "
                                    "allowed from the agent; edit it yourself if you mean to.")
-        if _is_claude_settings(target):
-            if _is_within(target, user_settings_dir):
+        if _is_user_settings(literal, target, user_settings_dir) or _is_claude_settings(target):
+            if _is_user_settings(literal, target, user_settings_dir):
                 return Verdict("deny", f"gatehouse: {tool} of {_show(target, home)} is not allowed "
                                        "from the agent — it carries the hooks that run gatehouse.")
             return Verdict("ask", f"gatehouse: the agent wants to change Claude Code settings in "
@@ -100,7 +144,11 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
 
     if tool in READ_TOOLS:
         raw = tool_input.get(READ_TOOLS[tool])
-        if isinstance(raw, str) and raw and _is_within(_resolve(raw, cwd, home), ours):
+        if not isinstance(raw, str) or not raw:
+            return None
+        target = _resolve(raw, cwd, home)
+        # Inside the config dir, or a search rooted ABOVE it that would walk into it.
+        if _is_within(target, ours) or (tool != "Read" and _is_within(ours, target)):
             return Verdict("ask", "gatehouse: the agent wants to read gatehouse's configuration, "
                                   "which can hold MCP server credentials.")
         return None
@@ -109,22 +157,56 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
         command = tool_input.get("command")
         if not isinstance(command, str):
             return None
-        verb = _ADMIN_VERB.search(command)
+        texts = _command_texts(command)
+        verb = _admin_verb(command)
         if verb:
-            return Verdict("deny", f"gatehouse: `gatehouse {verb.group(1)}` changes what protects "
+            return Verdict("deny", f"gatehouse: `gatehouse {verb}` changes what protects "
                                    "this session; run it yourself in a terminal.")
-        if _names_path(command, ours, home, env):
+        if _names_path(texts, ours, home):
             return Verdict("deny", "gatehouse: this command touches gatehouse's own configuration "
                                    "or audit log; run it yourself if you mean to.")
-        if _DISABLE_HOOKS.search(command) or _names_path(
-            command, user_settings_dir / "settings.json", home, env
+        if any(_DISABLE_HOOKS.search(t) or _SETTINGS_IN_TEXT.search(t) for t in texts) or any(
+            _names_path(texts, user_settings_dir / n, home) for n in _SETTINGS_NAMES
         ):
             return Verdict("ask", "gatehouse: this command touches Claude Code's hook settings.")
     return None
 
 
-def _names_path(command: str, target: Path, home: Path, env: Mapping[str, str]) -> bool:
-    """True if the command text literally names `target` in any common spelling."""
+def _admin_verb(command: str) -> str | None:
+    """`gatehouse setup|uninstall|mode` in command position, however it is quoted.
+
+    Checked on shell WORDS, not on joined text: `"gatehouse" mode` and `gate""house mode` are
+    the command, while `git commit -m 'gatehouse mode docs'` is one quoted word that merely
+    contains the phrase."""
+    match = _ADMIN_VERB.search(command)
+    if match:
+        return match.group(1)
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return None
+    for word, following in zip(words, words[1:], strict=False):
+        if os.path.basename(word.lstrip("$(`")) == "gatehouse" and following in (
+            "setup", "uninstall", "mode"
+        ):
+            return following
+    return None
+
+
+def _command_texts(command: str) -> list[str]:
+    """The command as written, as the shell will see it after unquoting (`gate""house`,
+    `g\\atehouse`), and both with redundant path segments collapsed (`//`, `/./`)."""
+    texts = [command]
+    with contextlib.suppress(ValueError):  # unbalanced quotes: the raw text is still checked
+        texts.append(" ".join(shlex.split(command, posix=True)))
+    collapsed = [re.sub(r"/{2,}", "/", re.sub(r"/(?:\./)+", "/", t)) for t in texts]
+    return [_fold(t) for t in dict.fromkeys(texts + collapsed)]
+
+
+def _names_path(texts: list[str], target: Path, home: Path) -> bool:
+    """True if any form of the command literally names `target` in a common spelling."""
     spellings = {str(target), str(target.resolve(strict=False))}
     try:
         rel = target.relative_to(home)
@@ -132,15 +214,10 @@ def _names_path(command: str, target: Path, home: Path, env: Mapping[str, str]) 
         rel = None
     if rel is not None:
         spellings |= {f"~/{rel}", f"$HOME/{rel}", f"${{HOME}}/{rel}"}
-    xdg_rel = "gatehouse" if target.name == "gatehouse" else None
-    if xdg_rel:
-        spellings |= {f"$XDG_CONFIG_HOME/{xdg_rel}", f"${{XDG_CONFIG_HOME}}/{xdg_rel}"}
-    text = command
-    # Also compare the shell-unquoted words: '~/.config/gate''house' etc. An unbalanced quote
-    # makes shlex give up; the raw text is still compared.
-    with contextlib.suppress(ValueError):
-        text += "\n" + " ".join(shlex.split(command, posix=True))
-    return any(s in text for s in spellings)
+    if target.name == "gatehouse":
+        spellings |= {"$XDG_CONFIG_HOME/gatehouse", "${XDG_CONFIG_HOME}/gatehouse"}
+    folded = {_fold(sp) for sp in spellings}
+    return any(sp in t for sp in folded for t in texts)
 
 
 def _show(path: Path, home: Path) -> str:

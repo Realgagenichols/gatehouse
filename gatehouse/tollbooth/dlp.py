@@ -59,7 +59,7 @@ def luhn_check(number: str) -> bool:
 
 
 _PLACEHOLDER = re.compile(
-    r"^(?:\$\{.*\}|<.*>|\{\{.*\}\}|\[redacted[^\]]*\]|change_?me|todo|placeholder|dummy"
+    r"^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|<.*>|\{\{.*\}\}|\[redacted[^\]]*\]|change_?me|todo|placeholder|dummy"
     r"|(?:redacted)+|your_.*_here|(?:example_?(?:key)?)+|x{4,}|\*{4,}|•{4,})$",
     re.IGNORECASE,
 )
@@ -79,7 +79,10 @@ _REFERENCE = re.compile(
     r"^(?:\$\{|\$\(|\{\{|\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)[),;]*$)"
 )
 _CODE_EXPRESSION = re.compile(
-    r"^(?:[A-Za-z_][A-Za-z_.]*[\[(]"
+    # A WHOLE call or subscript on a digit-free name: `getenv(KEY)`, or one cut off at a quote
+    # or space (`os.environ[`, `os.environ.get(`) whose arguments _call_default_is_real reads.
+    # `Summer(2024)Pass` continues past its bracket, so it is a value, not a call.
+    r"^(?:[A-Za-z_][A-Za-z_.]*[\[(](?:[^()\[\]]*[\])][),;]*)?$"
     r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.(?:[A-Z][A-Z0-9_]*|(?i:[a-z_]*" + _SECRET_WORD
     + r"[a-z_]*))[),;]*$"
     r"|(?i:" + _SECRET_WORD + r"|api_?key)[),;]*$"
@@ -87,6 +90,33 @@ _CODE_EXPRESSION = re.compile(
     r"|[a-z]+(?:Password|Passwd|Pwd|Secret|Token|Key)[A-Za-z]*[),;]*$)"
 )
 _PLACEHOLDER_WORDS = re.compile(r"(?i)your|example|placeholder|redacted|change_?me|x{6,}")
+
+
+# `${NAME:-default}`, `${NAME-default}`, `${NAME:=default}`, `${NAME=default}`: the default is
+# a literal the shell uses when NAME is unset — a secret written into a reference.
+_SHELL_DEFAULT = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=?+](?P<default>[^}]*)\}")
+_QUOTED = re.compile(r"""(['"])(?P<text>(?:(?!\1).)*)\1""")
+
+
+def _literal_is_real(text: str) -> bool:
+    return len(text) >= 4 and not _PLACEHOLDER.match(text) and not _REFERENCE.match(text)
+
+
+def _call_default_is_real(match: re.Match[str]) -> bool:
+    """`os.environ.get("X", "Sup3rS3cret")`: the reference's own first argument is a name; any
+    further quoted argument is a default VALUE, read from the rest of the line."""
+    rest = match.string[match.start("value"):].split("\n", 1)[0]
+    depth, end = 0, len(rest)
+    for i, ch in enumerate(rest):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    literals = [m.group("text") for m in _QUOTED.finditer(rest[:end])]
+    return any(_literal_is_real(text) for text in literals[1:])
 
 
 def _assignment_value_is_real(match: re.Match[str]) -> bool:
@@ -97,9 +127,16 @@ def _assignment_value_is_real(match: re.Match[str]) -> bool:
     quote = match.string[match.start("value") - 1 : match.start("value")]
     if _PLACEHOLDER.match(value):
         return False
+    default = _SHELL_DEFAULT.match(value)
+    if default and quote != "'":
+        return _literal_is_real(default.group("default"))
     if quote != "'" and _REFERENCE.match(value):
         return False
-    return quote in ("'", '"') or not _CODE_EXPRESSION.match(value)
+    if quote in ("'", '"'):
+        return True
+    if _CODE_EXPRESSION.match(value):
+        return _call_default_is_real(match)
+    return True
 
 
 def _token_is_real(match: re.Match[str]) -> bool:
@@ -245,6 +282,17 @@ PATTERNS: list[Pattern] = [
         ),
         1,
         validator=_assignment_value_is_real,
+    ),
+    Pattern(
+        # Same finding, second spelling: a command substitution that just prints a literal
+        # (`password=$(echo Sup3r…)`) is that literal. Other substitutions stay references.
+        "password-assignment",
+        re.compile(
+            r"(?i)(?:password|passwd)" + _KEY_END
+            + r"\$\(\s*(?:echo|printf)\s+(?:-[a-z]+\s+)*['\"]?(?P<value>[^\s'\")]{8,})"
+        ),
+        1,
+        validator=lambda m: not _PLACEHOLDER.match(m.group("value")),
     ),
     Pattern(
         "bearer-token",

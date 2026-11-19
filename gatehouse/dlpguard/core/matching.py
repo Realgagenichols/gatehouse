@@ -38,7 +38,12 @@ _PLACEHOLDER_FRAGMENTS = (
 )
 _PLACEHOLDER_PREFIXES = ("your_", "your-", "your.")
 _BRACKETS = {"<": ">", "{": "}", "[": "]"}
-_VARIABLE_REF = re.compile(r"\$(?:\{.{0,200}\}|\(.{0,200}\)|\w{1,200})|%\(?\w{0,200}\)?s?")
+# References a value is resolved from at run time — never a value itself. Deliberately narrow
+# (cold review): `${NAME}` only without a default (`${NAME:-literal}` carries the literal),
+# `$(…)` only when it does not just print a literal, and printf-style `%s` / `%(name)s` only.
+_VARIABLE_REF = re.compile(
+    r"\$(?:\{\w{1,200}\}|\((?!\s*(?:echo|printf)\b).{0,200}\)|\w{1,200})|%(?:\(\w{1,200}\))?s"
+)
 
 
 def is_source_code(path: str) -> bool:

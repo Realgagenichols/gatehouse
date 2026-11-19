@@ -1,0 +1,49 @@
+"""Cold security review (2026-11-19): literals the read guard missed, and an XDG mismatch
+that let the agent rewrite the read-guard policy outside the protected directory."""
+
+import pytest
+
+from gatehouse.dlpguard import evaluate_read
+from gatehouse.dlpguard.core.config import config_dir
+
+SECRET = "Sup3rS3cret!9x"
+API = "a1B2c3D4e5F6g7H8i9J0kLmN"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("name", "text"), [
+    ("db.go", f'dbPassword := "{SECRET}"\n'),
+    ("db.ts", f'const dbPassword: string = "{SECRET}";\n'),
+    ("db.py", f'db_password: str = "{SECRET}"\n'),
+    ("Api.kt", f'val apiKey: String = "{API}"\n'),
+    ("run.sh", f'PASSWORD="%{SECRET}"\n'),
+    ("run.sh", f'PASSWORD="${{DB_PASS:-{SECRET}}}"\n'),
+])
+def test_common_source_spellings_of_a_literal_are_restricted(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
+    assert evaluate_read(path).tier == "restricted", text
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("name", "text"), [
+    ("db.go", 'dbPassword := os.Getenv("DB_PASSWORD")\n'),
+    ("db.ts", "const dbPassword: string = process.env.DB_PASSWORD;\n"),
+    ("db.py", 'db_password: str = os.environ["DB_PASSWORD"]\n'),
+    ("run.sh", 'PASSWORD="${DB_PASS}"\n'),
+    ("app.py", 'log.info("password=%s", masked)\n'),
+    ("app.py", 'query = "password=%(pw)s"\n'),
+])
+def test_references_in_the_same_syntax_are_not(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
+    assert evaluate_read(path).tier != "restricted", text
+
+
+@pytest.mark.regression
+def test_config_dir_honours_xdg_config_home(tmp_path, monkeypatch):
+    """Self-protection guards $XDG_CONFIG_HOME/gatehouse; the policy must live there too."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert config_dir() == tmp_path / "xdg" / "gatehouse"
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/ignored")
+    assert config_dir().name == "gatehouse" and config_dir().parent.name == ".config"

@@ -112,7 +112,7 @@ def _stage(name: str, fn, *args) -> selfprotect.Verdict | None:
 def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> dict | None:
     try:
         event = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: an agent-built, absurdly deep event
         event = None
     ours: list[selfprotect.Verdict] = []
     if isinstance(event, dict):
@@ -150,10 +150,19 @@ def run_post(config_path: str, raw: str) -> dict | None:
 def run(kind: str, config_path: str, stdin: TextIO, stdout: TextIO,
         home: Path | None = None, env: Mapping[str, str] | None = None) -> int:
     """One hook invocation. Always exits 0: the verdict is the JSON on stdout."""
-    raw = stdin.read()
     home = Path.home() if home is None else home
     env = os.environ if env is None else env
-    output = run_pre(config_path, raw, home, env) if kind == "pre" else run_post(config_path, raw)
+    try:
+        raw = stdin.read()
+        output = (run_pre(config_path, raw, home, env) if kind == "pre"
+                  else run_post(config_path, raw))
+    except BaseException as exc:  # noqa: BLE001
+        # Claude Code treats any exit other than 0-with-a-verdict or 2 as a non-blocking error
+        # and RUNS the call (hooks facts §4), so a crash here would be a silent fail-open of
+        # every guard. Whatever happened becomes a verdict that follows the firewall's mode.
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        output = _firewall_failed(kind, config_path, exc)
     if output is not None:
         json.dump(output, stdout)
         stdout.write("\n")

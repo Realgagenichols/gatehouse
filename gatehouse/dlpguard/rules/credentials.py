@@ -71,6 +71,11 @@ def _mixed_alphanumeric(match: re.Match[str], is_code: bool) -> bool:
     return any(c.isdigit() for c in token) and any(c.isalpha() for c in token)
 
 
+# `=`, `:` (YAML/JSON), Go's `:=`, and a type annotation before `=` (`x: str = …`,
+# `const x: string = …`, `val x: String = …`) — every common way source code binds a value.
+_ASSIGN = r"\s*(?::\s*[A-Za-z_][\w.\[\]<>, ]{0,40}?\s*=|:=|[=:])\s*"
+
+
 RULES: list[DetectionRule] = [
     DetectionRule(
         name="PRIVATE_KEY",
@@ -104,8 +109,8 @@ RULES: list[DetectionRule] = [
         rule_type="regex",
         description="API key assignment in code/config",
         pattern=(
-            r"(?i)(?P<k>api[_\-]?key|api[_\-]?secret|api[_\-]?token)['\"]?\s*[=:]\s*"
-            r"(?P<q>['\"]?)(?P<v>[A-Za-z0-9_\-]{20,256})(?P<c>['\"]?)"
+            r"(?i)(?P<k>api[_\-]?key|api[_\-]?secret|api[_\-]?token)['\"]?" + _ASSIGN
+            + r"(?P<q>['\"]?)(?P<v>[A-Za-z0-9_\-]{20,256})(?P<c>['\"]?)"
         ),
         human_description="API keys",
         validator=_literal_secret,
@@ -116,8 +121,8 @@ RULES: list[DetectionRule] = [
         rule_type="regex",
         description="Password assignment in code/config",
         pattern=(
-            r"(?i)(?P<k>password|passwd|pwd)['\"]?\s*[=:]\s*"
-            r"(?P<q>['\"]?)(?P<v>[^\s'\"]{8,256})(?P<c>['\"]?)"
+            r"(?i)(?P<k>password|passwd|pwd)['\"]?" + _ASSIGN
+            + r"(?P<q>['\"]?)(?P<v>[^\s'\"]{8,256})(?P<c>['\"]?)"
         ),
         human_description="Passwords or credentials",
         validator=_literal_secret,

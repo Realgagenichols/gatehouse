@@ -50,7 +50,10 @@ def pre(home, config, tool, **tool_input):
 
 
 def decision(out):
-    return None if out is None else out["hookSpecificOutput"]["permissionDecision"]
+    """The permission decision, or None — including for a notice-only verdict (systemMessage),
+    which lets the call proceed."""
+    return None if out is None else (out.get("hookSpecificOutput") or {}).get(
+        "permissionDecision")
 
 
 def reason(out):
@@ -77,11 +80,13 @@ def test_read_guard_asks_in_observe_mode_too(home, tmp_path):
 
 
 def test_grep_of_one_restricted_file_asks_but_a_directory_does_not(home, tmp_path):
-    secret = tmp_path / "customers.csv"
+    data = tmp_path / "data"  # a directory that does NOT contain the gatehouse config
+    data.mkdir()
+    secret = data / "customers.csv"
     secret.write_text(SSNS)
     cfg = firewall_config(home)
     assert decision(pre(home, cfg, "Grep", path=str(secret), pattern="x")) == "ask"
-    assert decision(pre(home, cfg, "Grep", path=str(tmp_path), pattern="x")) is None
+    assert decision(pre(home, cfg, "Grep", path=str(data), pattern="x")) is None
 
 
 def test_relative_read_path_resolves_against_the_event_cwd(home):
@@ -213,3 +218,28 @@ def test_run_writes_nothing_when_there_is_no_opinion(home, tmp_path):
     event = {"session_id": "s1", "tool_name": "Read", "tool_input": {"file_path": str(plain)}}
     dispatch.run("pre", str(firewall_config(home)), io.StringIO(json.dumps(event)), out, home, {})
     assert out.getvalue() == ""
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("mode", "expected"), [("enforce", "deny"), ("observe", None)])
+def test_a_deeply_nested_event_never_exits_non_zero(home, mode, expected):
+    """Cold review HIGH: RecursionError escaped, the hook exited 1, and Claude Code treats a
+    non-2 exit as 'proceed' — every guard skipped, even in enforce mode."""
+    raw = '{"session_id": "s", "tool_name": "mcp__x__y", "tool_input": {"a": ' + \
+        "[" * 200_000 + "]" * 200_000 + "}}"
+    out = io.StringIO()
+    code = dispatch.run("pre", str(firewall_config(home, mode)), io.StringIO(raw), out, home, {})
+    assert code == 0
+    got = json.loads(out.getvalue()) if out.getvalue().strip() else None
+    assert decision(got) == expected
+
+
+@pytest.mark.regression
+def test_any_unexpected_error_in_run_is_a_verdict_not_a_crash(home, monkeypatch):
+    def boom(*_a):
+        raise MemoryError
+
+    monkeypatch.setattr(dispatch, "run_pre", boom)
+    out = io.StringIO()
+    code = dispatch.run("pre", str(firewall_config(home)), io.StringIO("{}"), out, home, {})
+    assert code == 0 and decision(json.loads(out.getvalue())) == "deny"

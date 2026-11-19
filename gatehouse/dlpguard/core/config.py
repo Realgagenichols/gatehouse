@@ -104,8 +104,11 @@ DEFAULT_POLICY_NAMES: tuple[str, ...] = ("dlp-policy.toml", "policy.toml")
 
 
 def config_dir() -> Path:
-    """The suite's config directory, ``~/.config/gatehouse``."""
-    return Path.home() / ".config" / "gatehouse"
+    """The suite's config directory: ``$XDG_CONFIG_HOME/gatehouse``, else
+    ``~/.config/gatehouse`` — the same rule self-protection guards (a relative XDG value is
+    invalid per the spec and ignored)."""
+    base = os.environ.get("XDG_CONFIG_HOME") or ""
+    return (Path(base) if os.path.isabs(base) else Path.home() / ".config") / "gatehouse"
 
 
 def default_policy_path() -> Path:

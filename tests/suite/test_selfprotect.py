@@ -1,5 +1,7 @@
 """R33(a): the agent cannot switch gatehouse off with its own tools."""
 
+import sys
+
 import pytest
 
 from gatehouse.selfprotect import check
@@ -71,9 +73,11 @@ def test_claude_config_dir_override_is_honoured(home, tmp_path):
     alt = tmp_path / "alt-claude"
     alt.mkdir()
     env = {"CLAUDE_CONFIG_DIR": str(alt)}
-    # A settings.json in the relocated user dir is the one carrying the hooks: deny.
+    # A settings.json in the relocated user dir is the one carrying the hooks: deny — even
+    # though its directory is not named `.claude` (the original test expected None here, which
+    # was the weakness the cold review found from the other side).
     target = alt / "settings.json"
-    assert decide(ev("Edit", file_path=str(target)), home, env) is None  # parent not `.claude`
+    assert decide(ev("Edit", file_path=str(target)), home, env) == "deny"
     alt_dot = tmp_path / ".claude"
     alt_dot.mkdir()
     env = {"CLAUDE_CONFIG_DIR": str(alt_dot)}
@@ -144,3 +148,56 @@ def test_malformed_events_get_no_opinion(home):
     assert check({}, home, {}) is None
     assert check({"tool_name": "Edit", "tool_input": "x"}, home, {}) is None
     assert check({"tool_name": "Edit", "tool_input": {"file_path": 3}}, home, {}) is None
+
+
+# -- cold security review (2026-11-19) -------------------------------------------------------
+
+
+@pytest.mark.regression
+@pytest.mark.skipif(sys.platform != "darwin", reason="case-insensitive filesystem semantics")
+def test_case_variants_of_protected_paths_are_caught_on_macos(home):
+    assert decide(ev("Edit", file_path=str(home / ".CONFIG" / "Gatehouse" / "claude-code.yaml")),
+                  home) == "deny"
+    assert decide(ev("Write", file_path=str(home / ".claude" / "Settings.json")), home) == "deny"
+    assert decide(ev("Write", file_path=str(home / ".Claude" / "settings.json")), home) == "deny"
+    assert decide(ev("Bash", command="sed -i '' s/a/b/ ~/.CONFIG/gatehouse/claude-code.yaml"),
+                  home) == "deny"
+
+
+@pytest.mark.regression
+def test_symlinked_user_settings_are_still_protected(home):
+    real = home / "dotfiles" / "claude" / "settings.json"
+    real.parent.mkdir(parents=True)
+    real.write_text("{}")
+    (home / ".claude" / "settings.json").symlink_to(real)
+    assert decide(ev("Edit", file_path=str(home / ".claude" / "settings.json")), home) == "deny"
+    assert decide(ev("Edit", file_path=str(real)), home) == "deny"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("command", [
+    '"gatehouse" mode observe', 'gatehouse "mode" observe', 'gate""house mode observe',
+    "g\\atehouse uninstall --yes",
+])
+def test_quoted_admin_verbs_are_caught(home, command):
+    assert decide(ev("Bash", command=command), home) == "deny"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("command", [
+    "rm ~/.config/./gatehouse/audit.jsonl", "rm ~/.config//gatehouse/audit.jsonl",
+])
+def test_redundant_path_separators_are_normalised(home, command):
+    assert decide(ev("Bash", command=command), home) == "deny"
+
+
+@pytest.mark.regression
+def test_bash_on_any_claude_settings_file_asks(home):
+    assert decide(ev("Bash", command="echo '{}' > ~/.claude/settings.local.json"), home) == "ask"
+    assert decide(ev("Bash", command="cp x .claude/settings.json"), home) == "ask"
+
+
+@pytest.mark.regression
+def test_grep_or_glob_over_a_parent_of_the_config_dir_asks(home):
+    assert decide(ev("Grep", path=str(home / ".config"), pattern="token"), home) == "ask"
+    assert decide(ev("Glob", path=str(home), pattern="**/*.yaml"), home) == "ask"
