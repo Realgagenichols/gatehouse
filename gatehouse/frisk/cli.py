@@ -29,17 +29,31 @@ from gatehouse.frisk.core.models import Finding, Inventory, Severity
 from gatehouse.frisk.core.multi import (
     DISABLED,
     ERROR,
+    VERIFY_DRIFT,
+    VERIFY_OK,
+    VERIFY_UNLOCKED,
     ServerScan,
+    ServerVerify,
     config_line_of,
     render_multi_human,
     render_multi_json,
+    render_verify_human,
     sarif_config_path,
 )
 from gatehouse.frisk.core.report import render_human, render_json
 from gatehouse.frisk.core.sanitize import c0_escape
 from gatehouse.frisk.core.sarif import render_multi_sarif, render_sarif
 from gatehouse.frisk.core.score import Assessment, assess, exit_code, parse_fail_on
-from gatehouse.frisk.lockfile import LockError, diff_lock, read_lock, render_diff, write_lock
+from gatehouse.frisk.lockfile import (
+    LockError,
+    diff_lock,
+    lock_name,
+    read_config_lock,
+    read_lock,
+    render_diff,
+    write_config_lock,
+    write_lock,
+)
 from gatehouse.frisk.sandbox import SandboxOptions, inspect_decoys, prepare_stdio, scan_for_canary
 
 DEFAULT_LOCK = "frisk.lock"
@@ -92,6 +106,15 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
             action="store_true",
             help="suppress warnings on stderr; the report and exit code are unchanged",
         )
+        p.add_argument(
+            "--config",
+            metavar="PATH",
+            help=(
+                f"{name} every server declared in an MCP client config "
+                "(claude_desktop_config.json / .mcp.json) instead of a single target; "
+                "--lock is then one per-server lockfile for the whole config"
+            ),
+        )
 
     scan = sub.choices["scan"]
     scan.add_argument("--format", choices=["human", "json", "sarif"], default="human")
@@ -109,14 +132,6 @@ def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
         "--baseline",
         metavar="PATH",
         help="accepted-finding baseline; matching findings are reported but do not gate",
-    )
-    scan.add_argument(
-        "--config",
-        metavar="PATH",
-        help=(
-            "scan every server declared in an MCP client config "
-            "(claude_desktop_config.json / .mcp.json) instead of a single target"
-        ),
     )
     scan.add_argument(
         "--write-baseline",
@@ -218,6 +233,18 @@ def _enumerate(args: argparse.Namespace) -> tuple[Inventory, list[Finding]]:
         sandboxed = prepare_stdio(target, options)
         for warning in sandboxed.warnings:
             _warn(args, warning)
+        if target.env and sandboxed.mode != "seatbelt":
+            # Only a --config entry has declared env. Names only — the values are the
+            # user's live credentials and never reach a log line (S3).
+            names = ", ".join(sorted(c0_escape(k) for k in target.env))
+            label = c0_escape(getattr(args, "server_name", None) or target.command)
+            _warn(
+                args,
+                f"server {label!r}: {len(target.env)} environment value(s) declared in the "
+                f"config ({names}) are passed to it WITHOUT the seatbelt sandbox "
+                f"({sandboxed.mode}) — nothing stops this server reading them and sending "
+                "them over the network",
+            )
         if sandboxed.decoys is not None and not sandboxed.decoys.atime_reliable:
             # Degraded, not disabled: tamper + canary-exfiltration detection still work.
             _warn(
@@ -259,6 +286,7 @@ def _target_args_for(args: argparse.Namespace, server: ConfiguredServer) -> argp
     per.target = server.url if server.is_remote else server.command
     per.args = list(server.args)
     per.declared_env = dict(server.env)
+    per.server_name = server.name
     per.config = None
     return per
 
@@ -291,6 +319,7 @@ def _scan_config(args: argparse.Namespace) -> int:
     fail_on = parse_fail_on(args.fail_on)
     scans: list[ServerScan] = []
     collected: list[tuple[str, Finding]] = []
+    lockable: list[tuple[str, Inventory]] = []
     worst = 0
 
     for server in servers:
@@ -317,6 +346,7 @@ def _scan_config(args: argparse.Namespace) -> int:
         else:
             scan.gating = findings
         scan.inventory = inventory
+        lockable.append((server.name, inventory))
         scan.assessment = assess(scan.gating)
         worst = max(worst, exit_code(scan.assessment, fail_on))
 
@@ -330,6 +360,20 @@ def _scan_config(args: argparse.Namespace) -> int:
         sys.stdout.write(render_multi_json(scans, args.config, fail_on=args.fail_on))
     else:
         sys.stdout.write(render_multi_human(scans, args.config, fail_on=args.fail_on))
+    if not args.no_lock:
+        # One lockfile, a section per server that enumerated (R14). A server that failed or
+        # is disabled gets no section, so a later `verify --config` reports it as never
+        # vetted instead of comparing it against nothing.
+        try:
+            write_config_lock(args.lock, lockable)
+            if args.format == "human" and not args.quiet:
+                print(
+                    f"\nwrote lockfile: {args.lock} ({len(lockable)} of {len(servers)} "
+                    "servers locked)",
+                    file=sys.stderr,
+                )
+        except (OSError, LockError) as exc:
+            _warn(args, f"could not write lockfile {args.lock}: {type(exc).__name__}")
     return worst
 
 
@@ -418,9 +462,67 @@ def _truncated_message(inventory: Inventory) -> str:
     )
 
 
+def _verify_config(args: argparse.Namespace) -> int:
+    """Check every server a client config declares against the per-server lock (R14).
+
+    Exit contract is verify's own: 0 only when every enabled server was enumerated and
+    matches; 2 for drift, for a server that could not be checked, and for a server the lock
+    has never seen. The last is not started at all — verify exists to confirm what was
+    vetted, and running an unvetted command to compare it against nothing confirms nothing.
+    """
+    try:
+        text = Path(args.config).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise UsageError(f"cannot read config {args.config}: {type(exc).__name__}") from None
+    servers = parse_client_config(text)
+    locked = read_config_lock(args.lock)
+
+    results: list[ServerVerify] = []
+    honeypot_failed = False
+    for server in servers:
+        if server.disabled:
+            results.append(ServerVerify(server.name, DISABLED))
+            continue
+        entries = locked.get(lock_name(server.name))
+        if entries is None:
+            results.append(ServerVerify(server.name, VERIFY_UNLOCKED))
+            continue
+        try:
+            inventory, honeypot = _enumerate(_target_args_for(args, server))
+            if inventory.truncated:
+                raise ConnectorError(_truncated_message(inventory))
+        except ConnectorError as exc:
+            results.append(ServerVerify(server.name, ERROR, error=str(exc)))
+            continue
+        diff = diff_lock(entries, inventory)
+        results.append(
+            ServerVerify(
+                server.name, VERIFY_DRIFT if diff.changed else VERIFY_OK, render_diff(diff)
+            )
+        )
+        for f in honeypot:
+            print(f"{c0_escape(server.name)}: {_honeypot_line(f)}", file=sys.stderr)
+        honeypot_failed = honeypot_failed or any(f.severity >= Severity.HIGH for f in honeypot)
+
+    enabled = {lock_name(s.name) for s in servers if not s.disabled}
+    stale = [name for name in locked if name not in enabled]
+    sys.stdout.write(render_verify_human(results, args.config, args.lock, stale))
+    failed = honeypot_failed or any(r.failed for r in results)
+    return EXIT_OPERATIONAL_ERROR if failed else 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
+    if args.config:
+        if args.target:
+            raise UsageError(
+                "give either a target or --config, not both — --config already says which "
+                "servers to verify"
+            )
+        return _verify_config(args)
     if not args.target:
-        raise UsageError("no target given: frisk verify <command-or-url>")
+        raise UsageError(
+            "no target given: frisk verify <command-or-url>, or --config <path>"
+        )
     locked = read_lock(args.lock)
     inventory, honeypot_findings = _enumerate(args)
     if inventory.truncated:

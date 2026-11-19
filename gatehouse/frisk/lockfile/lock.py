@@ -12,6 +12,12 @@ The first entry is ``<sha256>  serverInfo`` — the hash of the server's identit
 tool description, so a lock that hashed definitions only let a server rewrite it after
 vetting with `verify` still reporting OK. Every definition ref is ``<kind>:<name>``, so the
 bare ``serverInfo`` ref cannot collide with one.
+
+`scan --config` writes ONE file for the whole config (R14): the same header, then a
+``@server <escaped-name>`` line opening each server's section, followed by that server's
+entries in exactly the single-server form. One file rather than a directory of them, so
+there is one path to commit and no server name ever has to become a filename. An entry
+line starts with 64 hex digits, so it can never be read as a section line or the reverse.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ _HASH_LEN = 64  # sha256 hex
 _SEP = "  "
 # No colon: every definition ref is `<kind>:<name>`, so this cannot be forged by a tool name.
 SERVER_INFO_REF = "serverInfo"
+_SECTION = "@server "
 
 
 class LockError(Exception):
@@ -76,6 +83,70 @@ def write_lock(path: str | Path, inventory: Inventory) -> None:
     Path(path).write_text(build_lock_text(inventory), encoding="utf-8")
 
 
+def build_config_lock_text(servers: list[tuple[str, Inventory]]) -> str:
+    """One section per server, in the order given (R14)."""
+    lines = [_HEADER]
+    seen: set[str] = set()
+    for name, inventory in servers:
+        key = _lock_key(name)
+        if key in seen:
+            # Two sections under one name would make verify compare a server against
+            # whichever came last. Refuse rather than write a lock that cannot be trusted.
+            raise LockError(f"two servers share the same lock name {key!r}")
+        seen.add(key)
+        lines.append(f"{_SECTION}{key}")
+        lines += [f"{digest}{_SEP}{ref}" for digest, ref in _entries(inventory)]
+    return "\n".join(lines) + "\n"
+
+
+def write_config_lock(path: str | Path, servers: list[tuple[str, Inventory]]) -> None:
+    Path(path).write_text(build_config_lock_text(servers), encoding="utf-8")
+
+
+def read_config_lock(path: str | Path) -> dict[str, list[tuple[str, str]]]:
+    """Parse a per-server lockfile into ``{escaped_server_name: [(hash, escaped_ref), …]}``,
+    in file order. Look a server up by ``lock_name(name)``."""
+    sections: dict[str, list[tuple[str, str]]] = {}
+    current: list[tuple[str, str]] | None = None
+    for line in _body_lines(path):
+        if line.startswith(_SECTION):
+            name = line[len(_SECTION) :]
+            if name in sections:
+                raise LockError(f"duplicate server section {name!r} in {path}")
+            current = sections[name] = []
+        elif current is None:
+            raise LockError(
+                f"{path} is a single-server lockfile — verify it with `verify <target>`, "
+                "or write a per-server one with `scan --config`"
+            )
+        else:
+            current.append(_entry(line, path))
+    return sections
+
+
+def lock_name(server_name: str) -> str:
+    """The section name a server is locked under (C0-escaped, as written)."""
+    return _lock_key(server_name)
+
+
+def _body_lines(path: str | Path) -> list[str]:
+    """Every non-empty line after the header. Splits on explicit ``"\n"`` (R15, Pattern 13)."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LockError(f"cannot read lockfile {path}: {type(exc).__name__}") from None
+    lines = text.split("\n")  # explicit framing — never splitlines() (Pattern 13)
+    if not lines or lines[0] != _HEADER:
+        raise LockError(f"not a frisk lockfile (bad header) in {path}")
+    return [line for line in lines[1:] if line]
+
+
+def _entry(line: str, path: str | Path) -> tuple[str, str]:
+    if len(line) < _HASH_LEN + len(_SEP):
+        raise LockError(f"malformed lock line in {path}")
+    return line[:_HASH_LEN], line[_HASH_LEN + len(_SEP) :]
+
+
 def read_lock(path: str | Path) -> list[tuple[str, str]]:
     """Parse a lockfile into an ordered ``[(hash, escaped_ref), …]``.
 
@@ -84,20 +155,14 @@ def read_lock(path: str | Path) -> list[tuple[str, str]]:
     invisible to `frisk verify`, the one thing verify exists to catch. Splits on explicit
     ``"\n"`` (R15, Pattern 13).
     """
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise LockError(f"cannot read lockfile {path}: {type(exc).__name__}") from None
-    lines = text.split("\n")  # explicit framing — never splitlines() (Pattern 13)
-    if not lines or lines[0] != _HEADER:
-        raise LockError(f"not a frisk lockfile (bad header) in {path}")
     entries: list[tuple[str, str]] = []
-    for line in lines[1:]:
-        if not line:
-            continue
-        if len(line) < _HASH_LEN + len(_SEP):
-            raise LockError(f"malformed lock line in {path}")
-        entries.append((line[:_HASH_LEN], line[_HASH_LEN + len(_SEP) :]))
+    for line in _body_lines(path):
+        if line.startswith(_SECTION):
+            raise LockError(
+                f"{path} is a per-server lockfile written by `scan --config` — verify it "
+                "with `verify --config <path>`"
+            )
+        entries.append(_entry(line, path))
     return entries
 
 

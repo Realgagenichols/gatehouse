@@ -16,6 +16,7 @@ consumer can flatten a nested document; it cannot un-flatten a merged one.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -78,12 +79,18 @@ def config_line_of(config_text: str, server_name: str) -> int:
     `json.loads` discards positions, so this is a raw-text scan for the quoted key. It is
     used only to point an annotation at the right line; a miss falls back to line 1 rather
     than failing, because a slightly-off annotation is much better than no report.
+
+    The match is the name as a KEY opening an object (`"name": {`), searched from the
+    servers block onward. The first occurrence of the quoted name anywhere put the
+    annotation on whatever mentioned it first — another server's `args`, an `inputs` entry.
     """
     needle = json.dumps(server_name)  # quoted and escaped exactly as it appears in the file
-    for number, line in enumerate(config_text.splitlines(), start=1):
-        if needle in line:
-            return number
-    return 1
+    block = re.search(r'"(?:mcpServers|servers)"\s*:', config_text)
+    declared = re.compile(re.escape(needle) + r"\s*:\s*\{")
+    match = declared.search(config_text, block.end() if block else 0)
+    if match is None:
+        return 1
+    return config_text.count("\n", 0, match.start()) + 1
 
 
 def render_multi_json(scans: list[ServerScan], config_path: str, *, fail_on: str | None) -> str:
@@ -164,6 +171,74 @@ def render_multi_human(scans: list[ServerScan], config_path: str, *, fail_on: st
                 )
             )
     return header + "\n".join(sections)
+
+
+# Outcomes of checking one configured server against the per-server lock (R14).
+VERIFY_OK = "ok"
+VERIFY_DRIFT = "drift"
+VERIFY_UNLOCKED = "unlocked"  # enabled in the config, absent from the lock: never vetted
+
+
+@dataclass
+class ServerVerify:
+    """One configured server's verify outcome. ``detail`` is the already-rendered diff."""
+
+    name: str
+    status: str
+    detail: str = ""
+    error: str | None = None
+
+    @property
+    def failed(self) -> bool:
+        """Anything that is not a confirmed match or a server that will not run. An error
+        is a failure: "could not be checked" must never read as "no drift" (R6)."""
+        return self.status in (VERIFY_DRIFT, VERIFY_UNLOCKED, ERROR)
+
+
+def render_verify_human(
+    results: list[ServerVerify], config_path: str, lock_path: str, stale: list[str]
+) -> str:
+    """Section per server in declaration order, then one result line for the whole config.
+
+    ``stale`` are lock sections with no enabled server behind them (already escaped): noted,
+    not drift — a server that no longer runs cannot rug-pull anyone.
+    """
+    out = [
+        f"frisk verify — {len(results)} server{'' if len(results) == 1 else 's'} from "
+        f"{c0_escape(config_path)} against {c0_escape(lock_path)}",
+        "",
+    ]
+    for result in results:
+        out.append(f"═══ {c0_escape(result.name)} ═══")
+        if result.status == DISABLED:
+            out.append("disabled in the config — not checked")
+        elif result.status == ERROR:
+            out.append(f"ERROR: {c0_escape(result.error or '')} — NOT checked")
+        elif result.status == VERIFY_UNLOCKED:
+            out.append(
+                "NOT LOCKED — this server is not in the lockfile, so it was never vetted. "
+                "It was not started. Run scan --config to vet and lock it."
+            )
+        else:
+            out.append(result.detail.rstrip("\n"))
+        out.append("")
+    for name in stale:
+        out.append(f"note: {name} is locked but no longer in the config — not checked")
+
+    checked = [r for r in results if r.status != DISABLED]
+    counts = [
+        (sum(1 for r in results if r.status == VERIFY_DRIFT), "drifted"),
+        (sum(1 for r in results if r.status == ERROR), "could not be checked"),
+        (sum(1 for r in results if r.status == VERIFY_UNLOCKED), "not in the lockfile"),
+    ]
+    problems = ", ".join(f"{count} {label}" for count, label in counts if count)
+    if problems:
+        out.append(f"result: FAILED — {problems}")
+    else:
+        out.append(
+            f"result: OK — {len(checked)} of {len(checked)} servers match the lockfile"
+        )
+    return "\n".join(out) + "\n"
 
 
 def _ordered(findings: list[Finding]) -> list[Finding]:
