@@ -8,6 +8,25 @@ import tempfile
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch):
+    """Every test runs with a throwaway HOME and no inherited dlpguard env.
+
+    The policy and the read-guard log both default to ``~/.config/gatehouse/``;
+    without this the suite would read the developer's policy and append to
+    their real log (R24).
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    for var in (
+        "GATEHOUSE_DLP_CONFIG", "DLPGUARD_CONFIG", "GATEHOUSE_DLP_LOG",
+        "GATEHOUSE_DLP_BUDGET_SECONDS", "DLPGUARD_LOG_FILE", "DLPGUARD_LOG_LEVEL",
+        "DLPGUARD_MAX_FILE_SIZE", "DLPGUARD_SAMPLE_SIZE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    return home
+
+
 @pytest.fixture
 def tmp_file():
     """Factory fixture — creates a temp file with given content and extension."""
@@ -29,7 +48,26 @@ def tmp_file():
 
 
 @pytest.fixture
+def named_file(tmp_path):
+    """Factory fixture — creates ``tmp_path/<name>`` (parents included) with content."""
+
+    def _factory(name: str, content: str = "nothing to see here\n") -> str:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return str(path)
+
+    return _factory
+
+
+@pytest.fixture
 def engine():
     """Pre-built ClassificationEngine instance."""
     from gatehouse.dlpguard.core.engine import ClassificationEngine
     return ClassificationEngine()
+
+
+def restricted_rules(result) -> set[str]:
+    """Names of the Restricted-tier rules that fired on a ClassificationResult."""
+    from gatehouse.dlpguard.core.models import Tier
+    return {f.rule_name for f in result.findings if f.tier == Tier.RESTRICTED}

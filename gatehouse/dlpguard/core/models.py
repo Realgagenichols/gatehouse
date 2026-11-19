@@ -1,6 +1,8 @@
 """Data models for the classification engine."""
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
 
@@ -64,6 +66,10 @@ class DetectionRule:
     case_sensitive: bool = False
     requires_context: list[str] | None = None  # Nearby keywords required for match
     human_description: str = ""  # Friendly text shown to users in hook warnings
+    # Optional per-match filter for regex rules: ``validator(match, is_code)``
+    # returns False to discard a match (placeholder value, loopback host, ...).
+    # ``is_code`` is True when the file is programming-language source.
+    validator: Callable[[re.Match[str], bool], bool] | None = None
 
 
 @dataclass
@@ -76,3 +82,6 @@ class ClassificationResult:
     findings: list[Finding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     extraction_method: str = ""
+    # True when the time budget ran out before every rule had run. The tier is
+    # then a lower bound, not a verdict (Restricted stays Restricted).
+    budget_exhausted: bool = False

@@ -48,7 +48,12 @@ RULES: list[DetectionRule] = [
         tier=Tier.RESTRICTED,
         rule_type="regex",
         description="Email addresses in PII context",
-        pattern=r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b",
+        # Bounded and anchored on the left: the unbounded form rescanned the
+        # local part from every offset (200 KB of "a.a.a." took over 90 s).
+        pattern=(
+            r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@"
+            r"[A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63}){0,8}\.[A-Za-z]{2,24}\b"
+        ),
         min_matches=5,
         requires_context=["customer", "user", "member", "account", "patient", "employee"],
         human_description="Email addresses (in PII context)",

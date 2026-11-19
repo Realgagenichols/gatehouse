@@ -77,7 +77,7 @@ def load_rules(policy: PackConfig | None = None) -> list[DetectionRule]:
     for extra_dir in policy.extra_rule_dirs:
         rules.extend(_load_extra_dir(extra_dir))
 
-    logger.info("Loaded %d detection rules from %d enabled packs",
+    logger.debug("Loaded %d detection rules from %d enabled packs",
                 len(rules), len(policy.enabled_packs))
     return rules
 

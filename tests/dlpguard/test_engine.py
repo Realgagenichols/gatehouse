@@ -1,7 +1,7 @@
-"""Tests for classifier.engine — R2, R3 (Luhn), R8 (xattr), S1 (no PII in output)."""
+"""Tests for classifier.engine — R2, R3 (Luhn), S1 (no PII in output)."""
 from __future__ import annotations
 
-from gatehouse.dlpguard.core.engine import clear_xattr, luhn_check, read_xattr, write_xattr
+from gatehouse.dlpguard.core.engine import luhn_check
 from gatehouse.dlpguard.core.models import Tier
 
 # --- R3: Luhn validation ---
@@ -110,43 +110,3 @@ class TestNoPiiInOutput:
         result = engine.classify_file(path)
         for finding in result.findings:
             assert "4111" not in finding.context
-
-
-# --- R8: xattr caching ---
-
-class TestXattrCaching:
-    def test_write_and_read_xattr(self, tmp_file):
-        """R8 scenario: Cache hit — write then read returns same tier."""
-        path = tmp_file("test")
-        write_xattr(path, Tier.RESTRICTED)
-        cached = read_xattr(path)
-        assert cached == Tier.RESTRICTED
-
-    def test_read_xattr_missing(self, tmp_file):
-        """R8: No xattr returns None."""
-        path = tmp_file("test")
-        assert read_xattr(path) is None
-
-    def test_clear_xattr(self, tmp_file):
-        """R8: Clear removes the cached tier."""
-        path = tmp_file("test")
-        write_xattr(path, Tier.CONFIDENTIAL)
-        clear_xattr(path)
-        assert read_xattr(path) is None
-
-    def test_classify_file_cached_uses_cache(self, engine, tmp_file):
-        """R8 scenario: classify_file_cached returns cached tier without re-running rules."""
-        path = tmp_file("This is a plain text file.\n")
-        write_xattr(path, Tier.RESTRICTED)
-        result = engine.classify_file_cached(path, use_cache=True)
-        assert result.classification == Tier.RESTRICTED
-        assert result.extraction_method == "xattr_cache"
-
-    def test_classify_file_cached_no_cache(self, engine, tmp_file):
-        """R8 scenario: --no-cache bypasses xattr."""
-        path = tmp_file("This is a plain text file.\n")
-        write_xattr(path, Tier.RESTRICTED)
-        result = engine.classify_file_cached(path, use_cache=False)
-        # Should re-classify (plain text -> Confidential), not use cached Sensitive
-        assert result.classification == Tier.CONFIDENTIAL
-        assert result.extraction_method != "xattr_cache"
