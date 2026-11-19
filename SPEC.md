@@ -181,6 +181,82 @@ status and `scan --all`.
 **R39** The README SHALL lead with a three-line quickstart (install, `gatehouse setup`,
 `gatehouse status`) and explain each component in one paragraph.
 
+### M4 — UX fixes (from docs/reviews/ux-2026-11-19.md)
+
+**R40** Every ask/deny/notice gatehouse shows SHALL say what happened, why, and what the user can
+do, in plain words; it SHALL NOT name files, commands or components that do not exist (e.g.
+`tollbooth.yaml`, "restart the gateway" for Claude Code), Python exception class names, or
+requirement IDs.
+- *Given* an enforce-mode require-approval rule fires in Claude Code, *then* the reason names the
+  rule, what it guards against, and that answering the prompt allows this one call.
+
+**R41** The read guard SHALL NOT ask when every Restricted finding comes from keyword-only rules
+(mentions such as "SSN", "password" without a matching value).
+- *Given* README.md / SPEC.md of this repo, *then* no ask; *given* a CSV with SSN values, *then* ask.
+
+**R42** The read guard SHALL support an allow list (`[read_guard] allow = [globs]` in
+`dlp-policy.toml`) and SHALL NOT ask twice in one session for a file the user already let
+through (recorded from the post-tool event, which only fires when the read ran), unless the file
+changed since.
+
+**R43** The firewall SHALL NOT deny well-known example/test values: AWS documentation keys,
+standard test card numbers, SSNs that cannot be issued (area 000/666/9xx, group 00, serial 0000,
+and 123-45-6789), and loopback connection strings.
+
+**R44** The firewall config SHALL accept `dlp.exempt_paths` (globs); file-tool calls on those
+paths skip request DLP; a DLP deny message SHALL name this option and the config path.
+
+**R45** When the firewall redacts a tool result it SHALL tell the model (additionalContext) how
+many values of which kinds were redacted and that the file on disk is unchanged.
+
+**R46** An agent edit of the user's Claude settings that leaves gatehouse's hooks intact and does
+not disable hooks SHALL `ask`, not deny; one that would remove or disable them SHALL still deny.
+
+**R47** `gatehouse setup` SHALL route MCP servers added to a gateway client after an earlier
+setup (merging them into the existing firewall config); `status` SHALL report such a client as
+"partly protected" naming the bypassing servers.
+
+**R48** The gateway SHALL start with the upstreams that work when some fail to start, logging
+each failure; a failed upstream's tools are simply absent.
+
+**R49** When a firewall config stops loading, the hook SHALL use the last version that loaded
+(kept automatically) and say so; `status` SHALL say the config does not load and which copy is
+in use. With no good copy, behaviour is unchanged (observe → allow + notice; enforce → deny).
+
+**R50** setup's closing summary SHALL state each client's actual mode and what is active
+immediately (read guard asks, self-protection), never "nothing is blocked" when something is.
+
+**R51** setup SHALL repair wiring whose gatehouse binary path no longer exists by re-pointing it
+to the running binary (backed up, shown in the plan).
+
+**R52** Vet verdicts SHALL be stated in plain language per detector class, say where the server
+is configured and how to remove it; the continue prompt after failures SHALL default to
+continuing (failing servers stay behind the firewall).
+
+**R53** A changed server SHALL be shown with its before/after definitions; the product SHALL use
+"changed" for this everywhere; `--accept-changes` MAY name specific servers and SHALL print what
+it re-baselined.
+
+**R54** `gatehouse report` SHALL count read-guard asks and self-protection denials (recorded in
+the audit log as suite decisions), SHALL exit 0 with "nothing recorded yet" before any activity,
+and SHALL tell the user to run `gatehouse mode enforce` (not hand-edit YAML). `audit
+verify|query|replay` SHALL default `--log` to the suite's audit log.
+
+**R55** Vet errors SHALL be human ("command not found", "no response within Ns", "needs sign-in
+(HTTP 401)") and reported as "could not be checked", separately from "failed".
+
+**R56** No user-facing output, help or default file name SHALL use frisk / tollbooth / dlpguard;
+new env names (`GATEHOUSE_AUTH_TOKEN`, `GATEHOUSE_AUDIT_KEY`, `GATEHOUSE_DLP_*`) are primary and
+the old ones remain accepted. A lockfile SHALL record its target; verifying a different target
+SHALL be an error, not a drift report.
+
+**R57** `gatehouse classify` SHALL describe what gatehouse does with a file (e.g. "the read guard
+asks before an agent reads it") and say "no sensitive data found" instead of a default tier.
+
+**R58** Every command SHALL have a help description and setup/scan/mode SHALL show examples;
+Ctrl-C or EOF at any prompt SHALL exit cleanly ("Interrupted — nothing was changed.") and kill
+any server being vetted.
+
 ## Non-functional
 
 **N1** No component SHALL write a secret value to logs, audit, reports or stderr.
@@ -211,7 +287,7 @@ and last results, audit log, backups). Only the suite's setup/uninstall write cl
 - [x] **M1** Consolidation — R1–R6
 - [x] **M2** Component hardening — R10–R24
 - [x] **M3** One-command setup — R30–R39, N1–N3
-- [ ] **M4** UX fixes — R40–R58 (delta: changes/ux-fixes/specs/ux.md)
+- [ ] **M4** UX fixes — R40–R58
 
 ## Out of Scope
 
