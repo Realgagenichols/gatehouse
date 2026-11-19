@@ -265,7 +265,7 @@ def test_h4_unenforceable_memory_limit_warns_and_is_not_requested(tmp_path, monk
         StdioTarget(command="/bin/echo"),
         SandboxOptions(enabled=False, fake_home=tmp_path / "home", memory_mb=2048),
     )
-    assert any("memory rlimit" in w for w in result.warnings)
+    assert any("memory use is not capped" in w for w in result.warnings)
     # And the command line must not carry a limit the kernel will ignore.
     assert "ulimit -v" not in " ".join(result.target.args)
     assert "ulimit -t" in " ".join(result.target.args)
@@ -284,7 +284,7 @@ def test_h4_enforceable_memory_limit_is_requested_without_a_warning(tmp_path, mo
         SandboxOptions(enabled=False, fake_home=tmp_path / "home", memory_mb=512),
     )
     assert "ulimit -v 524288" in " ".join(result.target.args)
-    assert not any("rlimit" in w for w in result.warnings)
+    assert not any("not capped" in w for w in result.warnings)
 
 
 @pytest.mark.parametrize(

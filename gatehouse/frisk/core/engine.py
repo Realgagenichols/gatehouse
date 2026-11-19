@@ -7,10 +7,13 @@ under Pyodide (R23).
 from __future__ import annotations
 
 import bisect
+import logging
 from collections import defaultdict
 from typing import Protocol, runtime_checkable
 
 from gatehouse.frisk.core.models import Evidence, Finding, Inventory, Severity
+
+log = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -44,14 +47,17 @@ def run_detectors(inventory: Inventory, detectors: list[Detector] | None = None)
 
 def _error_finding(detector: Detector, exc: Exception) -> Finding:
     detector_id = getattr(detector, "id", detector.__class__.__name__)
+    # The type goes to the debug log, not the report: a report is read by the person
+    # deciding whether to trust a server, and a class name tells them nothing.
+    log.debug("detector %s raised %s", detector_id, type(exc).__name__)
     return Finding(
         detector=detector_id,
         severity=Severity.HIGH,
         item_ref="(scan)",
         field="(detector)",
         message=(
-            f"detector {detector_id} errored ({type(exc).__name__}); "
-            "results for this rule are incomplete"
+            f"check {detector_id} could not run on this server (an internal error); "
+            "results for this check are incomplete"
         ),
         evidence=Evidence(category="detector-error"),
     )

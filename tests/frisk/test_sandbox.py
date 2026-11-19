@@ -99,7 +99,7 @@ def test_disabled_mode_does_not_use_seatbelt(tmp_path):
     result = prepare_stdio(target, SandboxOptions(enabled=False, fake_home=tmp_path / "home"))
     assert result.mode == "disabled"
     assert result.target.command != "sandbox-exec"
-    assert not any("seatbelt" in w.lower() for w in result.warnings)
+    assert not any("not available" in w.lower() for w in result.warnings)
 
 
 def test_fallback_when_seatbelt_unavailable_warns(tmp_path, monkeypatch):
@@ -108,7 +108,8 @@ def test_fallback_when_seatbelt_unavailable_warns(tmp_path, monkeypatch):
     result = prepare_stdio(target, SandboxOptions(enabled=True, fake_home=tmp_path / "home"))
     assert result.mode == "fallback"
     # Never a silent downgrade — and the seatbelt warning leads, ahead of any rlimit note.
-    assert "seatbelt" in result.warnings[0].lower()
+    assert result.warnings[0].startswith("the macOS sandbox (sandbox-exec) is not available")
+    assert "seatbelt" not in " ".join(result.warnings).lower()  # plain words, no jargon
 
 
 def test_prepare_forces_fake_home_in_env(tmp_path):

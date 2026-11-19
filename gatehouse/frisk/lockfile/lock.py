@@ -1,4 +1,4 @@
-"""frisk.lock: a hashed snapshot of every definition, and the verify diff (R14, R15).
+"""The lockfile: a hashed snapshot of every definition, and the verify diff (R14, R15).
 
 The lockfile is line-framed text: a header, then one ``<sha256>  <escaped-ref>`` line per
 definition. Writer and reader share ONE framing rule — split on explicit ``"\n"``, never
@@ -18,12 +18,22 @@ bare ``serverInfo`` ref cannot collide with one.
 entries in exactly the single-server form. One file rather than a directory of them, so
 there is one path to commit and no server name ever has to become a filename. An entry
 line starts with 64 hex digits, so it can never be read as a section line or the reverse.
+
+A single-server lock also says which server it is for: a ``@target <hash> <display>`` line
+after the header. Without it, scanning server B over server A's lock and then verifying A
+reported every definition as changed — true of the file, useless to the reader. Locks
+written before this line existed have none and are checked as before.
+
+The header is ``gatehouse-lock v1``; files with the earlier ``frisk-lock v1`` header are the
+same format and are read unchanged.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,12 +42,17 @@ from gatehouse.frisk.core.models import Inventory, Item
 from gatehouse.frisk.core.sanitize import c0_escape
 
 LOCK_VERSION = 1
-_HEADER = f"frisk-lock v{LOCK_VERSION}"
+_HEADER = f"gatehouse-lock v{LOCK_VERSION}"
+_HEADERS = (_HEADER, f"frisk-lock v{LOCK_VERSION}")  # the second is the pre-rename name
 _HASH_LEN = 64  # sha256 hex
 _SEP = "  "
 # No colon: every definition ref is `<kind>:<name>`, so this cannot be forged by a tool name.
 SERVER_INFO_REF = "serverInfo"
 _SECTION = "@server "
+_TARGET = "@target "
+_TARGET_HASH_LEN = 16
+_TARGET_DISPLAY_MAX = 200
+_SECRET_OPTION = re.compile(r"(?i)(token|key|secret|passw|auth|credential|bearer)")
 
 
 class LockError(Exception):
@@ -73,14 +88,95 @@ def _lock_key(ref: str) -> str:
     return c0_escape(ref)
 
 
-def build_lock_text(inventory: Inventory) -> str:
+@dataclass(frozen=True)
+class LockTarget:
+    """Which server a single-server lock is for.
+
+    ``digest`` identifies it exactly (command and every argument, or the full URL).
+    ``display`` is for people and is deliberately lossy: a lockfile gets committed, so values
+    that look like credentials are masked in it. Two targets are the same server when their
+    digests match — never compare displays.
+    """
+
+    digest: str
+    display: str
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, LockTarget) and self.digest == other.digest
+
+    def __hash__(self) -> int:
+        return hash(self.digest)
+
+
+def lock_target(target: str, args: list[str] | tuple[str, ...] = ()) -> LockTarget:
+    """The lock identity of a command (plus its arguments) or a URL. The environment is not
+    part of it: that is where credentials live, and rotating one is not a different server."""
+    parts = [target, *args]
+    canonical = json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:_TARGET_HASH_LEN]
+    shown: list[str] = []
+    mask_next = False
+    for part in parts:
+        option, eq, _value = part.partition("=")
+        if mask_next and not part.startswith("-"):
+            shown.append("…")
+        elif part.startswith("-") and eq and _SECRET_OPTION.search(option):
+            shown.append(f"{option}=…")
+        elif "://" in part:
+            shown.append(_origin_only(part))
+        else:
+            shown.append(_tilde(part))
+        mask_next = part.startswith("-") and not eq and bool(_SECRET_OPTION.search(part))
+    display = c0_escape(" ".join(shown))
+    if len(display) > _TARGET_DISPLAY_MAX:
+        display = display[:_TARGET_DISPLAY_MAX] + "…"
+    return LockTarget(digest=digest, display=display)
+
+
+def _tilde(part: str) -> str:
+    """`~/…` for a path under the home folder: shorter, and a committed lockfile should not
+    publish the username."""
+    home = os.path.expanduser("~").rstrip("/")
+    option, eq, value = part.partition("=") if part.startswith("-") else ("", "", part)
+    if home and value.startswith(f"{home}/"):
+        value = "~" + value[len(home) :]
+    return f"{option}{eq}{value}"
+
+
+def _origin_only(url: str) -> str:
+    """scheme://host[:port]/… — a URL's userinfo, path and query can each carry a credential."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "(url)"
+    rest = "/…" if parts.path.strip("/") or parts.query else ""
+    return f"{parts.scheme}://{host}{port}{rest}"
+
+
+def build_lock_text(inventory: Inventory, target: LockTarget | None = None) -> str:
     lines = [_HEADER]
+    if target is not None:
+        lines.append(f"{_TARGET}{target.digest} {target.display}")
     lines += [f"{digest}{_SEP}{ref}" for digest, ref in _entries(inventory)]
     return "\n".join(lines) + "\n"
 
 
-def write_lock(path: str | Path, inventory: Inventory) -> None:
-    Path(path).write_text(build_lock_text(inventory), encoding="utf-8")
+def write_lock(path: str | Path, inventory: Inventory, target: LockTarget | None = None) -> None:
+    Path(path).write_text(build_lock_text(inventory, target), encoding="utf-8")
+
+
+def read_lock_target(path: str | Path) -> LockTarget | None:
+    """The server a single-server lock was written for, or None when the file does not say
+    (it predates the target line, or is a per-server lock for a whole config)."""
+    for line in _body_lines(path):
+        if line.startswith(_TARGET):
+            digest, _, display = line[len(_TARGET) :].partition(" ")
+            return LockTarget(digest=digest, display=display)
+    return None
 
 
 def build_config_lock_text(servers: list[tuple[str, Inventory]]) -> str:
@@ -114,7 +210,7 @@ def read_config_lock(path: str | Path) -> dict[str, list[tuple[str, str]]]:
             if name in sections:
                 raise LockError(f"duplicate server section {name!r} in {path}")
             current = sections[name] = []
-        elif current is None:
+        elif current is None or line.startswith(_TARGET):
             raise LockError(
                 f"{path} is a single-server lockfile — verify it with `verify <target>`, "
                 "or write a per-server one with `scan --config`"
@@ -145,11 +241,19 @@ def _body_lines(path: str | Path) -> list[str]:
     """Every non-empty line after the header. Splits on explicit ``"\n"`` (R15, Pattern 13)."""
     try:
         text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise LockError(f"cannot read lockfile {path}: {type(exc).__name__}") from None
+    except FileNotFoundError:
+        raise LockError(
+            f"no lockfile at {path} — run `gatehouse scan` on this server first to create one"
+        ) from None
+    except OSError as exc:
+        raise LockError(
+            f"cannot read lockfile {path}: {exc.strerror or 'it could not be opened'}"
+        ) from None
+    except UnicodeDecodeError:
+        raise LockError(f"cannot read lockfile {path}: it is not a text file") from None
     lines = text.split("\n")  # explicit framing — never splitlines() (Pattern 13)
-    if not lines or lines[0] != _HEADER:
-        raise LockError(f"not a frisk lockfile (bad header) in {path}")
+    if not lines or lines[0] not in _HEADERS:
+        raise LockError(f"not a gatehouse lockfile (bad header) in {path}")
     return [line for line in lines[1:] if line]
 
 
@@ -174,6 +278,8 @@ def read_lock(path: str | Path) -> list[tuple[str, str]]:
                 f"{path} is a per-server lockfile written by `scan --config` — verify it "
                 "with `verify --config <path>`"
             )
+        if line.startswith(_TARGET):
+            continue
         entries.append(_entry(line, path))
     return entries
 
@@ -243,10 +349,10 @@ def render_diff(diff: LockDiff) -> str:
     if not diff.changed:
         lines = ["verify: OK — no changes since the lockfile."]
     else:
-        lines = ["verify: DRIFT — definitions changed since the lockfile:"]
+        lines = ["verify: CHANGED — definitions changed since the lockfile:"]
         lines += [f"  - removed  {ref}" for ref in diff.removed]
         lines += [f"  + added    {ref}" for ref in diff.added]
-        lines += [f"  ~ mutated  {ref}" for ref in diff.mutated]
+        lines += [f"  ~ changed  {ref}" for ref in diff.mutated]
     if diff.server_info_unlocked:
         lines.append(
             "note: this lockfile predates serverInfo hashing — the server's name, version "

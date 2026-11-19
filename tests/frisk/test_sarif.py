@@ -44,14 +44,15 @@ def test_document_has_the_envelope_github_requires():
     assert doc["$schema"].endswith("sarif-2.1.0.json")
     assert len(doc["runs"]) == 1
     driver = doc["runs"][0]["tool"]["driver"]
-    assert driver["name"] == "frisk"
+    assert driver["name"] == "gatehouse"
+    assert driver["informationUri"] == "https://github.com/Realgagenichols/gatehouse"
     assert driver["informationUri"].startswith("https://")
 
 
 def test_one_rule_per_detector_with_a_stable_id():
     doc = sarif([finding(detector="D1"), finding(detector="D5"), finding(detector="D1")])
     rules = doc["runs"][0]["tool"]["driver"]["rules"]
-    assert [r["id"] for r in rules] == ["frisk/D1", "frisk/D5"]
+    assert [r["id"] for r in rules] == ["gatehouse/D1", "gatehouse/D5"]
     for rule in rules:
         assert rule["shortDescription"]["text"] and rule["fullDescription"]["text"]
         assert rule["help"]["text"]
@@ -151,7 +152,7 @@ def test_baselined_findings_are_suppressed_not_dropped():
     assert len(results) == 2, "an accepted finding must still appear, marked"
     suppressed = [r for r in results if "suppressions" in r]
     assert len(suppressed) == 1
-    assert suppressed[0]["ruleId"] == "frisk/D5"
+    assert suppressed[0]["ruleId"] == "gatehouse/D5"
     assert suppressed[0]["suppressions"][0]["kind"] == "external"
 
 
@@ -238,18 +239,19 @@ def test_a_server_that_failed_to_enumerate_becomes_a_result():
     failed server's previous alerts green — it contributes no findings, so it looks exactly
     like a clean scan. An unassessed server is not a clean one (R6)."""
     doc = multi([scan_of("ok", [finding()]), scan_of("dead", status="error", error="boom")])
-    errors = [r for r in doc["runs"][0]["results"] if r["ruleId"] == "frisk/scan-error"]
+    errors = [r for r in doc["runs"][0]["results"] if r["ruleId"] == "gatehouse/scan-error"]
     assert len(errors) == 1
     assert errors[0]["level"] == "error"
     assert "not a clean one" in errors[0]["message"]["text"]
     assert "locations" in errors[0]
     declared = {r["id"] for r in doc["runs"][0]["tool"]["driver"]["rules"]}
-    assert "frisk/scan-error" in declared
+    assert "gatehouse/scan-error" in declared
 
 
 def test_the_scan_error_rule_is_absent_when_nothing_failed():
     doc = multi([scan_of("ok", [finding()])])
-    assert "frisk/scan-error" not in {r["id"] for r in doc["runs"][0]["tool"]["driver"]["rules"]}
+    rules = doc["runs"][0]["tool"]["driver"]["rules"]
+    assert "gatehouse/scan-error" not in {r["id"] for r in rules}
 
 
 def test_a_failed_server_makes_the_whole_config_fail():

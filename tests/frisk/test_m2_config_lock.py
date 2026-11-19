@@ -141,8 +141,8 @@ def test_verify_config_unchanged_is_ok_and_exits_0(tmp_path):
 @pytest.mark.parametrize(
     ("changed", "to_mode", "expect"),
     [
-        ("first", "mutated", "~ mutated  tool:read_notes"),
-        ("second", "instructions-b", "~ mutated  serverInfo"),
+        ("first", "mutated", "~ changed  tool:read_notes"),
+        ("second", "instructions-b", "~ changed  serverInfo"),
     ],
 )
 def test_verify_config_names_the_server_that_drifted(tmp_path, changed, to_mode, expect):
@@ -156,11 +156,11 @@ def test_verify_config_names_the_server_that_drifted(tmp_path, changed, to_mode,
     result = _verify(config, lock)
     assert result.returncode == 2, result.stdout + result.stderr
     other = "second" if changed == "first" else "first"
-    assert "DRIFT" in _section(result.stdout, changed)
+    assert "verify: CHANGED" in _section(result.stdout, changed)
     assert expect in _section(result.stdout, changed)
     assert "OK" in _section(result.stdout, other)
-    assert "DRIFT" not in _section(result.stdout, other)
-    assert "result: FAILED — 1 drifted" in result.stdout
+    assert "CHANGED" not in _section(result.stdout, other)
+    assert "result: FAILED — 1 changed" in result.stdout
 
 
 def test_verify_config_server_that_errors_is_not_no_drift(tmp_path):
@@ -176,7 +176,7 @@ def test_verify_config_server_that_errors_is_not_no_drift(tmp_path):
     )
     result = _verify(config, lock)
     assert result.returncode == 2
-    assert "ERROR" in _section(result.stdout, "second")
+    assert "could not be checked — command not found:" in _section(result.stdout, "second")
     assert "OK" not in _section(result.stdout, "second")
     assert "OK" in _section(result.stdout, "first")
     assert "result: FAILED — 1 could not be checked" in result.stdout
@@ -249,7 +249,7 @@ def test_verify_usage_errors(tmp_path):
     assert reverse.returncode == 2 and "single-server" in reverse.stderr
 
     missing = _verify(config, tmp_path / "nope.lock")
-    assert missing.returncode == 2 and "cannot read lockfile" in missing.stderr
+    assert missing.returncode == 2 and "no lockfile at" in missing.stderr
 
 
 # --- credentials handed to an unconfined server (V8) ----------------------------------------

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
 from gatehouse.frisk.connector.target import RemoteTarget, StdioTarget, Target
 from gatehouse.frisk.core import ingest
 from gatehouse.frisk.core.models import Inventory, Item
+from gatehouse.frisk.core.sanitize import c0_escape
 
 # Page cap per list kind (R10). MCP lists are paginated by an opaque server-chosen
 # `nextCursor`, so a hostile server can hand out cursors forever; the cap is what ends that.
@@ -17,11 +19,30 @@ from gatehouse.frisk.core.models import Inventory, Item
 # turns into a HIGH finding.
 MAX_PAGES = 100
 
+log = logging.getLogger(__name__)
+
+# Why a server could not be checked. Stable machine names: they go into JSON as `error_kind`
+# next to the sentence a person reads, and callers branch on them.
+NOT_FOUND = "not-found"  # the command does not exist
+EXITED = "exited"  # the server process ended before it answered
+TIMEOUT = "timeout"  # nothing came back within the time allowed
+AUTH_REQUIRED = "auth-required"  # HTTP 401
+FORBIDDEN = "forbidden"  # HTTP 403
+CONNECT = "connect"  # the host could not be reached
+PROTOCOL = "protocol"  # it answered, but not with a usable MCP reply
+OTHER = "other"
+ERROR_KINDS = (NOT_FOUND, EXITED, TIMEOUT, AUTH_REQUIRED, FORBIDDEN, CONNECT, PROTOCOL, OTHER)
+
 
 class ConnectorError(Exception):
-    """A connection or enumeration failure. Its message is safe to print: it names the phase
-    and the exception *type* only — never target bytes, exception reprs, or auth tokens
-    (cross-cutting Pattern 11, S3)."""
+    """A server could not be checked. The message is one plain reason, safe to print: it is
+    built from the target's label and fixed wording only — never target bytes, exception
+    text, exception type names, or auth tokens (cross-cutting Pattern 11, S3). ``kind`` is
+    one of ERROR_KINDS."""
+
+    def __init__(self, message: str, kind: str = OTHER) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def enumerate_target(target: Target, *, timeout: float | None = None) -> Inventory:
@@ -36,18 +57,64 @@ def enumerate_target(target: Target, *, timeout: float | None = None) -> Invento
     except ConnectorError:
         raise
     except BaseException as exc:  # noqa: BLE001 — boundary: convert to a safe, loud error
-        raise ConnectorError(
-            f"could not enumerate {target.label}: {_root_cause_name(exc)}"
-        ) from None
+        raise _explain(exc, target, timeout) from None
 
 
-def _root_cause_name(exc: BaseException) -> str:
-    """Unwrap ExceptionGroups to a concrete cause and return only its type name (Pattern 11)."""
-    seen = 0
-    while isinstance(exc, BaseExceptionGroup) and exc.exceptions and seen < 10:
-        exc = exc.exceptions[0]
-        seen += 1
-    return type(exc).__name__
+def _causes(exc: BaseException, depth: int = 0) -> list[BaseException]:
+    """The concrete exceptions inside (possibly nested) ExceptionGroups."""
+    if isinstance(exc, BaseExceptionGroup) and depth < 10:
+        return [cause for inner in exc.exceptions for cause in _causes(inner, depth + 1)]
+    return [exc]
+
+
+def _name(target: Target) -> str:
+    """What to call the target in a sentence: the command as typed, or host[:port]."""
+    name = target.label.split(":", 1)[1].removeprefix("http://").removeprefix("https://")
+    return c0_escape(name)
+
+
+def _explain(
+    exc: BaseException,
+    target: Target,
+    timeout: float | None,
+    fallback: str = "it could not be checked (unexpected error)",
+) -> ConnectorError:
+    """Turn whatever went wrong into one plain reason and a stable kind.
+
+    Decided from the exception's TYPE and, for HTTP, its status code. Its text is never
+    used: it can carry the URL, and the URL can carry a credential (S3). The type name goes
+    to the debug log only.
+    """
+    causes = _causes(exc)
+    log.debug("connector failure: %s", ", ".join(type(c).__name__ for c in causes))
+    for cause in causes:  # a reason someone already worked out wins
+        if isinstance(cause, ConnectorError):
+            return cause
+    remote = isinstance(target, RemoteTarget)
+    for cause in causes:
+        status = getattr(getattr(cause, "response", None), "status_code", None)
+        if status == 401:
+            return ConnectorError("needs sign-in (HTTP 401)", AUTH_REQUIRED)
+        if status == 403:
+            return ConnectorError("access denied (HTTP 403)", FORBIDDEN)
+        if isinstance(status, int):
+            return ConnectorError(f"the server answered HTTP {status}", PROTOCOL)
+    for cause in causes:
+        if isinstance(cause, FileNotFoundError) and not remote:
+            return ConnectorError(f"command not found: {_name(target)}", NOT_FOUND)
+        if remote and (
+            isinstance(cause, ConnectionError) or type(cause).__name__.startswith("Connect")
+        ):
+            return ConnectorError(f"could not connect to {_name(target)}", CONNECT)
+        if isinstance(cause, TimeoutError) or type(cause).__name__.endswith("Timeout"):
+            within = f"within {timeout:g}s" if timeout is not None else "in time"
+            return ConnectorError(f"no response {within}", TIMEOUT)
+        if type(cause).__name__ == "McpError":
+            # The SDK reports a closed pipe as an error on the pending request.
+            if not remote and getattr(getattr(cause, "error", None), "code", None) == -32000:
+                return ConnectorError("the server exited before it answered", EXITED)
+            return ConnectorError(fallback, PROTOCOL)
+    return ConnectorError(fallback, OTHER)
 
 
 # Time the MCP SDK needs to shut a server down after the deadline: close stdin and wait, then
@@ -84,8 +151,8 @@ async def _enumerate_session(target: Target, read_stream, write_stream) -> Inven
         try:
             init = await session.initialize()
         except Exception as exc:
-            raise ConnectorError(
-                f"MCP initialize handshake failed for {target.label}: {type(exc).__name__}"
+            raise _explain(
+                exc, target, None, "the server did not complete the MCP handshake"
             ) from None
 
         caps = init.capabilities
@@ -128,9 +195,7 @@ async def _guard(coro: Any, phase: str, target: Target) -> Any:
     try:
         return await coro
     except Exception as exc:
-        raise ConnectorError(
-            f"failed to {phase} for {target.label}: {type(exc).__name__}"
-        ) from None
+        raise _explain(exc, target, None, f"the server failed to {phase}") from None
 
 
 @asynccontextmanager
@@ -178,9 +243,9 @@ async def _open_transport(target: Target):
             async with sse_client(target.url, headers=headers) as (read_stream, write_stream):
                 yield read_stream, write_stream
         else:
-            raise ConnectorError(f"unknown transport {transport!r} for {target.label}")
+            raise ConnectorError(f"unknown transport {transport!r}")
     else:  # pragma: no cover — exhaustive
-        raise ConnectorError(f"unsupported target type: {type(target).__name__}")
+        raise ConnectorError("unsupported kind of server")
 
 
 # Normalization + canonical bytes live in frisk.core.ingest — the single source of truth

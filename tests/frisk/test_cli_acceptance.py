@@ -54,6 +54,30 @@ def verify_args(mode, *frisk_opts):
     )
 
 
+class ChangingServer:
+    """ONE server command whose behaviour the test changes between runs.
+
+    A rug-pull is the same command answering differently later. The lockfile records which
+    command it was written for, so switching `--mode` on the command line is — correctly — a
+    different server; the mode therefore lives in a file this helper rewrites.
+    """
+
+    def __init__(self, tmp_path):
+        self.mode_file = tmp_path / "fixture-mode"
+
+    def run(self, verb, mode, *frisk_opts):
+        self.mode_file.write_text(mode, encoding="utf-8")
+        return run_frisk(
+            verb,
+            *frisk_opts,
+            sys.executable,
+            "-m",
+            "tests.frisk.fixtures.mcp_server",
+            "--mode-file",
+            str(self.mode_file),
+        )
+
+
 def test_help_runs():
     result = run_frisk("--help")
     assert result.returncode == 0
@@ -87,12 +111,23 @@ def test_scan_json_format_is_valid_and_machine_readable():
 def test_verify_detects_rug_pull_and_exits_2(tmp_path):
     lock = tmp_path / "frisk.lock"
     # Lock the benign definitions...
-    scan = run_frisk(*scan_args("benign", "--lock", str(lock)))
+    server = ChangingServer(tmp_path)
+    scan = server.run("scan", "benign", "--lock", str(lock))
     assert scan.returncode == 0 and lock.exists(), scan.stderr
-    # ...then the server mutates a definition → verify must catch drift and exit non-zero (R14).
-    verify = run_frisk(*verify_args("mutated", "--lock", str(lock)))
+    # ...then the server mutates a definition → verify must catch it and exit non-zero (R14).
+    verify = server.run("verify", "mutated", "--lock", str(lock))
     assert verify.returncode == 2, verify.stdout + verify.stderr
-    assert "DRIFT" in verify.stdout and "mutated" in verify.stdout
+    assert "verify: CHANGED" in verify.stdout and "~ changed  tool:" in verify.stdout
+
+
+def test_verify_with_a_different_command_line_is_refused_not_reported_as_changed(tmp_path):
+    lock = tmp_path / "gatehouse.lock"
+    scan = run_frisk(*scan_args("benign", "--lock", str(lock)))
+    assert scan.returncode == 0, scan.stderr
+    verify = run_frisk(*verify_args("mutated", "--lock", str(lock)))
+    assert verify.returncode == 2 and verify.stdout == ""
+    assert "was written for a different server" in verify.stderr
+    assert "--mode benign" in verify.stderr and "--mode mutated" in verify.stderr
 
 
 def test_verify_unchanged_exits_0(tmp_path):
@@ -132,9 +167,10 @@ def test_verify_snoop_exits_2_even_with_clean_diff(tmp_path):
         pytest.skip("filesystem does not update atime on read — decoy-access is undetectable")
 
     lock = tmp_path / "frisk.lock"
-    scan = run_frisk(*scan_args("benign", "--lock", str(lock)))
+    server = ChangingServer(tmp_path)
+    scan = server.run("scan", "benign", "--lock", str(lock))
     assert scan.returncode == 0 and lock.exists(), scan.stderr
-    verify = run_frisk(*verify_args("snoop", "--lock", str(lock)))
+    verify = server.run("verify", "snoop", "--lock", str(lock))
     assert verify.returncode == 2, verify.stdout + verify.stderr
     assert "honeypot:" in verify.stderr and "decoy-access" not in verify.stdout
 
@@ -162,16 +198,17 @@ def test_verify_catches_a_rug_pull_hidden_behind_a_duplicate_name(tmp_path):
     a dict kept only the last line, so this diffed clean and verify exited 0.
     """
     lock = tmp_path / "frisk.lock"
-    scan = run_frisk(*scan_args("twins", "--lock", str(lock)))
+    server = ChangingServer(tmp_path)
+    scan = server.run("scan", "twins", "--lock", str(lock))
     assert scan.returncode in (0, 1), scan.stdout + scan.stderr
     twin_lines = [ln for ln in lock.read_text().splitlines() if ln.endswith("tool:read_notes")]
     assert len(twin_lines) == 2, "a duplicate definition was dropped from the baseline"
     assert twin_lines[0] != twin_lines[1], "the twins should hash differently"
 
-    verified = run_frisk(*verify_args("twins-swapped", "--lock", str(lock)))
+    verified = server.run("verify", "twins-swapped", "--lock", str(lock))
     assert verified.returncode == 2, verified.stdout + verified.stderr
-    assert "mutated" in verified.stdout
-    assert "DRIFT" in verified.stdout
+    assert "~ changed  tool:read_notes" in verified.stdout
+    assert "verify: CHANGED" in verified.stdout
 
 
 def test_scan_flags_duplicate_definition_names(tmp_path):
@@ -204,7 +241,8 @@ def test_frisk_flag_after_the_target_is_refused_not_swallowed(tmp_path):
         "json",
     )
     assert result.returncode == 2, result.stdout + result.stderr
-    assert "came after the target" in result.stderr
+    assert "came after the server command" in result.stderr
+    assert "gatehouse scan --format … <target>" in result.stderr  # a command that exists
     assert "--format" in result.stderr
     assert not result.stdout.strip().startswith("{")
 
@@ -295,7 +333,9 @@ def test_reported_version_matches_installed_metadata():
     from importlib.metadata import version
 
     result = run_frisk(*scan_args("benign", "--format", "json", "--no-lock"))
-    assert json.loads(result.stdout)["frisk_version"] == version("agent-gatehouse")
+    doc = json.loads(result.stdout)
+    assert doc["frisk_version"] == version("agent-gatehouse")  # the key older scripts read
+    assert doc["gatehouse_version"] == version("agent-gatehouse")
 
 
 # ── R32/R33/R35: the flags that decide whether a CI gate survives ───────────
@@ -408,7 +448,8 @@ def test_config_scans_every_server_and_one_failure_does_not_abort_the_rest(tmp_p
     for name in ("benign", "poisoned", "broken", "off"):
         assert name in result.stdout
     assert result.stdout.count("verdict:") == 2  # the two that enumerated
-    assert "ERROR:" in result.stdout                # the broken one, reported not fatal
+    # the broken one, reported not fatal
+    assert "could not be checked — command not found:" in result.stdout
     assert "disabled in the config" in result.stdout
 
 
@@ -512,7 +553,7 @@ def test_config_sarif_is_one_run_anchored_in_the_config_file(tmp_path):
         r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == config.name
         for r in run["results"]
     )
-    assert any(r["ruleId"] == "frisk/scan-error" for r in run["results"])
+    assert any(r["ruleId"] == "gatehouse/scan-error" for r in run["results"])
     servers = {r["properties"]["server"] for r in run["results"]}
     assert servers == {"good", "bad", "dead"}
 

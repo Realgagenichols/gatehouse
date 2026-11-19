@@ -21,10 +21,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from gatehouse.frisk import __version__
 from gatehouse.frisk.core.baseline import FindingKey
 from gatehouse.frisk.core.models import Finding, Inventory
-from gatehouse.frisk.core.report import _finding_doc
+from gatehouse.frisk.core.report import (
+    _finding_doc,
+    definitions_doc,
+    version_doc,
+    withheld_refs,
+)
 from gatehouse.frisk.core.sanitize import c0_escape
 from gatehouse.frisk.core.score import Assessment
 
@@ -45,6 +49,8 @@ class ServerScan:
     accepted: list[Finding] = field(default_factory=list)
     stale: list[FindingKey] = field(default_factory=list)
     error: str | None = None
+    # Stable machine name for why the server could not be checked (connector.ERROR_KINDS).
+    error_kind: str | None = None
     # 1-based line in the config where this server is declared, for SARIF annotation.
     config_line: int = 1
 
@@ -100,6 +106,7 @@ def render_multi_json(scans: list[ServerScan], config_path: str, *, fail_on: str
         entry: dict[str, Any] = {"name": scan.name, "status": scan.status}
         if scan.status == ERROR:
             entry["error"] = scan.error
+            entry["error_kind"] = scan.error_kind or "other"
         elif scan.scanned and scan.assessment is not None:
             entry.update(
                 {
@@ -116,12 +123,19 @@ def render_multi_json(scans: list[ServerScan], config_path: str, *, fail_on: str
                         {"server": srv, "detector": d, "item": i, "field": f, "category": c}
                         for srv, d, i, f, c in scan.stale
                     ],
+                    "definitions": (
+                        definitions_doc(
+                            scan.inventory, withheld_refs([*scan.gating, *scan.accepted])
+                        )
+                        if scan.inventory
+                        else []
+                    ),
                 }
             )
         servers.append(entry)
 
     doc = {
-        "frisk_version": __version__,
+        **version_doc(),
         "config": config_path,
         "fail_on": fail_on,
         "verdict": worst_verdict(scans),
@@ -147,7 +161,7 @@ def render_multi_human(scans: list[ServerScan], config_path: str, *, fail_on: st
     from gatehouse.frisk.core.report import render_human
 
     header = (
-        f"frisk — {len(scans)} server{'' if len(scans) == 1 else 's'} from "
+        f"gatehouse scan — {len(scans)} server{'' if len(scans) == 1 else 's'} from "
         f"{c0_escape(config_path)}\n\n"
     )
     sections: list[str] = []
@@ -156,7 +170,9 @@ def render_multi_human(scans: list[ServerScan], config_path: str, *, fail_on: st
         if scan.status == DISABLED:
             sections.append(f"{title}\ndisabled in the config — not scanned\n")
         elif scan.status == ERROR:
-            sections.append(f"{title}\nERROR: {c0_escape(scan.error or '')}\n")
+            sections.append(
+                f"{title}\ncould not be checked — {c0_escape(scan.error or 'unknown reason')}\n"
+            )
         else:
             sections.append(
                 title
@@ -204,7 +220,7 @@ def render_verify_human(
     not drift — a server that no longer runs cannot rug-pull anyone.
     """
     out = [
-        f"frisk verify — {len(results)} server{'' if len(results) == 1 else 's'} from "
+        f"gatehouse verify — {len(results)} server{'' if len(results) == 1 else 's'} from "
         f"{c0_escape(config_path)} against {c0_escape(lock_path)}",
         "",
     ]
@@ -213,11 +229,11 @@ def render_verify_human(
         if result.status == DISABLED:
             out.append("disabled in the config — not checked")
         elif result.status == ERROR:
-            out.append(f"ERROR: {c0_escape(result.error or '')} — NOT checked")
+            out.append(f"could not be checked — {c0_escape(result.error or 'unknown reason')}")
         elif result.status == VERIFY_UNLOCKED:
             out.append(
-                "NOT LOCKED — this server is not in the lockfile, so it was never vetted. "
-                "It was not started. Run scan --config to vet and lock it."
+                "NOT LOCKED — this server is not in the lockfile, so it has never been checked. "
+                "It was not started. Run gatehouse scan --config to check and lock it."
             )
         else:
             out.append(result.detail.rstrip("\n"))
@@ -227,7 +243,7 @@ def render_verify_human(
 
     checked = [r for r in results if r.status != DISABLED]
     counts = [
-        (sum(1 for r in results if r.status == VERIFY_DRIFT), "drifted"),
+        (sum(1 for r in results if r.status == VERIFY_DRIFT), "changed"),
         (sum(1 for r in results if r.status == ERROR), "could not be checked"),
         (sum(1 for r in results if r.status == VERIFY_UNLOCKED), "not in the lockfile"),
     ]

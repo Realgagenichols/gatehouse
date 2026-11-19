@@ -145,7 +145,7 @@ def load_baseline(text: str) -> Baseline:
     version = doc.get("version")
     if version != BASELINE_VERSION:
         raise BaselineError(
-            f"unsupported baseline version {version!r} (this frisk writes v{BASELINE_VERSION})"
+            f"unsupported baseline version {version!r} (this version writes v{BASELINE_VERSION})"
         )
     raw = doc.get("findings")
     if not isinstance(raw, list):

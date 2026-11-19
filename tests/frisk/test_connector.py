@@ -73,12 +73,11 @@ def test_handshake_exit_fails_loudly_not_clean():
     # R6: a server that dies during handshake must raise, never return an empty inventory.
     with pytest.raises(ConnectorError) as excinfo:
         enumerate_target(fixture_target("exit-handshake"))
-    msg = str(excinfo.value)
-    assert "stdio:" in msg  # names the target
-    # Fail-loud, not "0 findings": the message must name the PHASE and a concrete cause, not
-    # merely be non-empty — `assert msg` passed for any string at all.
-    assert "could not enumerate" in msg or "handshake failed" in msg
-    assert msg.rstrip().endswith(("Error", "Exception", "Group")), msg  # a cause type, named
+    # Fail-loud, not "0 findings": the message must say what actually happened, not merely
+    # be non-empty — `assert msg` passed for any string at all. Plain words, a stable kind
+    # for callers, and no exception type.
+    assert str(excinfo.value) == "the server exited before it answered"
+    assert excinfo.value.kind == "exited"
 
 
 def test_nonexistent_command_fails_loudly():

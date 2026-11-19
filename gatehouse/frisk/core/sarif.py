@@ -82,7 +82,7 @@ _RULE_HELP: dict[str, str] = {
     "declares — or advertising an exec/file primitive at all.",
     "D5": "A name impersonating a common built-in tool, two definitions sharing one name, or "
     "prose steering the model toward this tool and away from others.",
-    "D6": "A definition changed since the frisk.lock baseline was taken (rug-pull).",
+    "D6": "A definition changed since the lockfile baseline was taken (rug-pull).",
     "D7": "Metadata hygiene: code sourced from a remote or unpinned location, missing or "
     "unpinned server identity.",
     "D8": "Behavioural: the server read, tampered with, or exfiltrated a decoy credential "
@@ -94,7 +94,7 @@ SCAN_ERROR_RULE = "scan-error"
 
 
 def _rule_id(detector: str) -> str:
-    return f"frisk/{detector}"
+    return f"gatehouse/{detector}"
 
 
 def _location(path: str, line: int) -> dict:
@@ -112,7 +112,9 @@ def _fingerprints(finding: Finding, server: str) -> dict[str, str]:
     never from the text at the location, so editing an unrelated line of the config does not
     churn every alert closed and open again.
 
-    The custom key is kept for consumers that read the whole map. Treat this tuple as a
+    The custom key is kept for consumers that read the whole map, under the name it has
+    always had: it is a machine key, and renaming it is the change the next sentence warns
+    against. Treat this tuple as a
     compatibility surface: changing what goes into it closes every existing alert and opens a
     duplicate.
     """
@@ -144,7 +146,7 @@ def _rules_for(detectors: set[str], *, scan_error: bool) -> list[dict]:
                 "name": "ScanError",
                 "shortDescription": {"text": "server could not be assessed"},
                 "fullDescription": {
-                    "text": "frisk could not enumerate this server, so none of its "
+                    "text": "gatehouse could not check this server, so none of its "
                     "definitions were inspected. An unassessed server is not a clean one."
                 },
                 "help": {"text": "Check that the server starts and completes the MCP handshake."},
@@ -163,9 +165,9 @@ def _document(rules: list[dict], results: list[dict], properties: dict) -> str:
             {
                 "tool": {
                     "driver": {
-                        "name": "frisk",
+                        "name": "gatehouse",
                         "version": __version__,
-                        "informationUri": "https://github.com/Realgagenichols/frisk",
+                        "informationUri": "https://github.com/Realgagenichols/gatehouse",
                         "rules": rules,
                     }
                 },
@@ -186,7 +188,7 @@ def render_sarif(
     accepted: list[Finding] | None = None,
     stale: list[tuple[str, ...]] | None = None,
     fail_on: str | None = None,
-    location_path: str = "frisk.lock",
+    location_path: str = "gatehouse.lock",
 ) -> str:
     """One server, rendered as SARIF 2.1.0.
 
@@ -234,7 +236,7 @@ def render_multi_sarif(scans: list, config_path: str, *, fail_on: str | None = N
     Each result is located at the line of the config that declares its server, which is both
     a legal location and the line someone would delete to fix it.
 
-    A server that failed to enumerate gets a synthetic ``frisk/scan-error`` result. Without
+    A server that failed to enumerate gets a synthetic ``gatehouse/scan-error`` result. Without
     one it would contribute zero findings, and the same auto-close behaviour that makes a
     single run correct would quietly close its previous alerts and show green for a server
     nobody assessed (R6).
@@ -294,7 +296,7 @@ def _scan_error_result(scan, config_path: str) -> dict:
         "message": {
             "text": (
                 f"{c0_escape(scan.name)} could not be assessed: "
-                f"{c0_escape(scan.error or 'enumeration failed')}. "
+                f"{c0_escape(scan.error or 'unknown reason')}. "
                 "An unassessed server is not a clean one."
             )
         },
@@ -341,6 +343,6 @@ def _result(finding: Finding, *, server: str, path: str, line: int, suppressed: 
         result["properties"]["evidence"] = finding.evidence.snippet
     if suppressed:
         result["suppressions"] = [
-            {"kind": "external", "justification": "accepted in the frisk baseline"}
+            {"kind": "external", "justification": "accepted in the gatehouse baseline"}
         ]
     return result

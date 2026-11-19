@@ -5,7 +5,7 @@ import pytest
 from gatehouse.frisk.core.models import Inventory, Item, ItemKind
 from gatehouse.frisk.lockfile import diff_lock, read_lock, render_diff, write_lock
 from gatehouse.frisk.lockfile.lock import SERVER_INFO_REF
-from tests.frisk.test_cli_acceptance import run_frisk, scan_args, verify_args
+from tests.frisk.test_cli_acceptance import ChangingServer
 
 pytestmark = pytest.mark.regression
 
@@ -105,13 +105,14 @@ def test_a_lock_written_before_server_info_hashing_still_verifies(tmp_path):
 
 def test_verify_reports_an_instructions_rug_pull_end_to_end(tmp_path):
     lock = tmp_path / "frisk.lock"
-    scan = run_frisk(*scan_args("instructions-a", "--lock", str(lock), "--quiet"))
+    server = ChangingServer(tmp_path)
+    scan = server.run("scan", "instructions-a", "--lock", str(lock), "--quiet")
     assert scan.returncode == 0, scan.stdout + scan.stderr
 
-    same = run_frisk(*verify_args("instructions-a", "--lock", str(lock), "--quiet"))
+    same = server.run("verify", "instructions-a", "--lock", str(lock), "--quiet")
     assert same.returncode == 0, same.stdout + same.stderr
 
-    pulled = run_frisk(*verify_args("instructions-b", "--lock", str(lock), "--quiet"))
+    pulled = server.run("verify", "instructions-b", "--lock", str(lock), "--quiet")
     assert pulled.returncode == 2, pulled.stdout + pulled.stderr
-    assert "DRIFT" in pulled.stdout
-    assert f"~ mutated  {SERVER_INFO_REF}" in pulled.stdout
+    assert "verify: CHANGED" in pulled.stdout
+    assert f"~ changed  {SERVER_INFO_REF}" in pulled.stdout

@@ -7,10 +7,19 @@ the Inventory.
 
 from __future__ import annotations
 
-from gatehouse.frisk.connector.enumerate import ConnectorError, enumerate_target
+from gatehouse.frisk.connector.enumerate import (
+    ERROR_KINDS,
+    NOT_FOUND,
+    PROTOCOL,
+    ConnectorError,
+    enumerate_target,
+)
 from gatehouse.frisk.connector.target import RemoteTarget, StdioTarget, Target
 
 __all__ = [
+    "ERROR_KINDS",
+    "NOT_FOUND",
+    "PROTOCOL",
     "ConnectorError",
     "enumerate_target",
     "RemoteTarget",

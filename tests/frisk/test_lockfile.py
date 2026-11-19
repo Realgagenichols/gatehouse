@@ -71,7 +71,7 @@ def test_added_and_removed_definitions_reported(tmp_path):
 def test_render_diff_clean_and_dirty():
     assert "no changes" in render_diff(LockDiff([], [], []))
     out = render_diff(LockDiff(added=["tool:c"], removed=["tool:b"], mutated=["tool:a"]))
-    assert "DRIFT" in out and "tool:a" in out and "tool:b" in out and "tool:c" in out
+    assert "verify: CHANGED" in out and "tool:a" in out and "tool:b" in out and "tool:c" in out
 
 
 def test_bad_header_raises_lockerror(tmp_path):
