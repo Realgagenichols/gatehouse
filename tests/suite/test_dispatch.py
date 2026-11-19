@@ -243,3 +243,62 @@ def test_any_unexpected_error_in_run_is_a_verdict_not_a_crash(home, monkeypatch)
     out = io.StringIO()
     code = dispatch.run("pre", str(firewall_config(home)), io.StringIO("{}"), out, home, {})
     assert code == 0 and decision(json.loads(out.getvalue())) == "deny"
+
+
+# -- R42: a file the user let through is not asked about again in the same session -----------
+
+
+def _event(tool, session="s1", phase="pre", **tool_input):
+    ev = {"session_id": session, "tool_name": tool, "tool_input": tool_input}
+    if phase == "post":
+        ev["tool_response"] = {"type": "text", "file": {"content": "(redacted in test)"}}
+    return json.dumps(ev)
+
+
+@pytest.mark.regression
+def test_an_approved_read_is_not_asked_again_this_session(home, tmp_path):
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    cfg = str(firewall_config(home, "observe"))
+    first = dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})
+    assert decision(first) == "ask"
+    dispatch.run_post(cfg, _event("Read", phase="post", file_path=str(secret)), home, {})
+    again = dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})
+    assert decision(again) is None
+
+
+@pytest.mark.regression
+def test_approval_does_not_carry_over_to_a_declined_read_or_another_session(home, tmp_path):
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    cfg = str(firewall_config(home, "observe"))
+    # Asked, but no post event: the user said no (or the read failed) — ask again.
+    dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})
+    assert decision(dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})) \
+        == "ask"
+    # Approved in s1 does not approve it for s2.
+    dispatch.run_post(cfg, _event("Read", phase="post", file_path=str(secret)), home, {})
+    assert decision(dispatch.run_pre(cfg, _event("Read", session="s2", file_path=str(secret)),
+                                     home, {})) == "ask"
+
+
+@pytest.mark.regression
+def test_a_file_changed_since_approval_is_asked_about_again(home, tmp_path):
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    cfg = str(firewall_config(home, "observe"))
+    dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})
+    dispatch.run_post(cfg, _event("Read", phase="post", file_path=str(secret)), home, {})
+    secret.write_text(SSNS + "P99,123-45-6799\n")
+    assert decision(dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})) \
+        == "ask"
+
+
+def test_a_post_event_without_a_prior_ask_approves_nothing(home, tmp_path):
+    """The agent cannot pre-approve a file by forging a post event it never asked about."""
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    cfg = str(firewall_config(home, "observe"))
+    dispatch.run_post(cfg, _event("Read", phase="post", file_path=str(secret)), home, {})
+    assert decision(dispatch.run_pre(cfg, _event("Read", file_path=str(secret)), home, {})) \
+        == "ask"

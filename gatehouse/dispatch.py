@@ -22,6 +22,7 @@ rules, kinds and paths, never matched values.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import logging
@@ -75,7 +76,7 @@ def _firewall_failed(kind: str, config_path: str, exc: BaseException) -> dict | 
     return {"decision": "block", "reason": reason}
 
 
-def _read_guard(event: Mapping[str, object]) -> selfprotect.Verdict | None:
+def _read_target(event: Mapping[str, object]) -> Path | None:
     tool = event.get("tool_name")
     tool_input = event.get("tool_input")
     if tool not in _READ_TARGET or not isinstance(tool_input, Mapping):
@@ -87,13 +88,99 @@ def _read_guard(event: Mapping[str, object]) -> selfprotect.Verdict | None:
     cwd = event.get("cwd")
     if not path.is_absolute() and isinstance(cwd, str):
         path = Path(cwd) / path
-    if not path.is_file():  # Grep over a directory, or a path that does not exist
+    # Grep over a directory, or a path that does not exist, is not a single-file read.
+    return path.resolve() if path.is_file() else None
+
+
+# -- per-session memory of reads the user let through (R42) -----------------------------------
+# The pre-hook notes "asked about this file"; Claude Code fires the post-hook only when the
+# read actually ran — i.e. the user said yes — and that promotes it to "approved". Approval is
+# keyed to the session and to the file's size+mtime, so a changed file is asked about again and
+# a declined one is never let through on retry.
+
+_STATE_TTL = 7 * 24 * 3600
+
+
+def _state_file(home: Path, env: Mapping[str, str], session: object) -> Path | None:
+    if not isinstance(session, str) or not session:
+        return None
+    import hashlib
+
+    digest = hashlib.sha256(session.encode()).hexdigest()[:24]
+    return selfprotect.config_dir(home, env) / "state" / "reads" / f"{digest}.json"
+
+
+def _stamp(path: Path) -> list[int]:
+    st = path.stat()
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _load_state(state: Path) -> dict:
+    try:
+        data = json.loads(state.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(state: Path, data: dict) -> None:
+    import tempfile
+    import time
+
+    state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=state.parent, prefix=".reads.")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, state)
+    cutoff = time.time() - _STATE_TTL
+    for old in state.parent.glob("*.json"):
+        with contextlib.suppress(OSError):
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+
+
+def _approved(state: Path | None, path: Path) -> bool:
+    return state is not None and _load_state(state).get("approved", {}).get(str(path)) \
+        == _stamp(path)
+
+
+def _note(state: Path | None, path: Path, bucket: str) -> None:
+    if state is None:
+        return
+    data = _load_state(state)
+    data.setdefault(bucket, {})[str(path)] = _stamp(path)
+    if bucket == "approved":
+        data.get("pending", {}).pop(str(path), None)
+    _save_state(state, data)
+
+
+def _record_approval(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> None:
+    path = _read_target(event)
+    state = _state_file(home, env, event.get("session_id"))
+    if path is None or state is None:
+        return
+    pending = _load_state(state).get("pending", {})
+    if pending.get(str(path)) == _stamp(path):
+        _note(state, path, "approved")
+
+
+def _read_guard(event: Mapping[str, object], home: Path,
+                env: Mapping[str, str]) -> selfprotect.Verdict | None:
+    path = _read_target(event)
+    if path is None:
+        return None
+    state = _state_file(home, env, event.get("session_id"))
+    if _approved(state, path):
         return None
     from gatehouse.dlpguard import evaluate_read
 
     verdict = evaluate_read(path)
-    if verdict.tier != "restricted":
+    # Ask only on actual values (R41) and never for an allow-listed path (R42). The getattr
+    # defaults keep the strict behaviour for a read guard that predates those fields.
+    if (verdict.tier != "restricted" or getattr(verdict, "allowed", False)
+            or not getattr(verdict, "restricted_by_values", True)):
         return None
+    _note(state, path, "pending")
     return selfprotect.Verdict(
         "ask",
         f"gatehouse read guard: {path.name} looks like restricted data "
@@ -117,7 +204,7 @@ def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> d
     ours: list[selfprotect.Verdict] = []
     if isinstance(event, dict):
         for name, fn, args in (("self-protection", selfprotect.check, (event, home, env)),
-                               ("read guard", _read_guard, (event,))):
+                               ("read guard", _read_guard, (event, home, env))):
             verdict = _stage(name, fn, *args)
             if verdict is not None:
                 ours.append(verdict)
@@ -140,7 +227,15 @@ def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> d
     return output
 
 
-def run_post(config_path: str, raw: str) -> dict | None:
+def run_post(config_path: str, raw: str, home: Path | None = None,
+             env: Mapping[str, str] | None = None) -> dict | None:
+    try:
+        event = json.loads(raw)
+    except (ValueError, RecursionError):
+        event = None
+    if isinstance(event, dict):
+        _stage("read memory", _record_approval, event,
+               Path.home() if home is None else home, os.environ if env is None else env)
     try:
         return _firewall("post", config_path, raw)
     except Exception as exc:  # noqa: BLE001 — R35
@@ -155,7 +250,7 @@ def run(kind: str, config_path: str, stdin: TextIO, stdout: TextIO,
     try:
         raw = stdin.read()
         output = (run_pre(config_path, raw, home, env) if kind == "pre"
-                  else run_post(config_path, raw))
+                  else run_post(config_path, raw, home, env))
     except BaseException as exc:  # noqa: BLE001
         # Claude Code treats any exit other than 0-with-a-verdict or 2 as a non-blocking error
         # and RUNS the call (hooks facts §4), so a crash here would be a silent fail-open of
