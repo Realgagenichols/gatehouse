@@ -95,6 +95,13 @@ jobs:
         # specimen that exists. The tag-gated job stays as the release gate.
         run: uv run python scripts/check_known_misses.py --min 3
 
+      # N1: specimens must not be derived from frisk's detector fixtures (README, Honesty).
+      - name: Specimens are independent of frisk's fixtures (N1)
+        run: >
+          uv run python scripts/audit_n1_independence.py
+          --fixtures ../../tests/frisk/fixtures/definitions.py
+          ../../tests/frisk/fixtures/mcp_server.py
+
       - name: Corpus hash is stable (R4)
         run: |
           set -euo pipefail
