@@ -156,7 +156,11 @@ def main(argv: list[str] | None = None) -> int:
         print(USAGE, end="", file=sys.stderr)
         print(f"\ngatehouse: unknown command {argv[0]!r}", file=sys.stderr)
         return 2
-    return route(argv[1:])
+    try:
+        return route(argv[1:])
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

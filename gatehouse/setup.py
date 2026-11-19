@@ -59,12 +59,31 @@ class VetResult:
     verdict: str | None    # pass | warn | fail (scanned only)
     detail: str            # highest severity / first findings / error — never values
     changed: list[str] | None = None  # refs that differ from the kept baseline
+    concerns: list[str] | None = None  # plain-language reasons it failed (detector classes)
+    source: str = ""       # the file that configures this server, for "how to remove it"
+    before_after: list[str] | None = None  # changed definitions, old → new (truncated)
+
+    @property
+    def name(self) -> str:
+        return self.key.split("/", 1)[-1]
 
     @property
     def outcome(self) -> str:
         if self.status != "scanned":
             return "error"
         return "changed" if self.changed else (self.verdict or "error")
+
+
+# What each vetting detector means for someone who is not a security specialist.
+CONCERNS = {
+    "D1": "its tool descriptions contain instructions aimed at your AI",
+    "D2": "its tool descriptions hide text you cannot see (invisible or look-alike characters)",
+    "D3": "a tool asks your AI for sensitive data (credentials, conversation history)",
+    "D4": "it exposes powerful capabilities (running commands, reading or writing files)",
+    "D5": "a tool impersonates another tool",
+    "D7": "its definitions are malformed or were cut short",
+    "D8": "it reached for the decoy credentials it was given while being checked",
+}
 
 
 def _vet_paths(home: Path, env) -> tuple[Path, Path, Path]:
@@ -96,6 +115,12 @@ def _run_bounded(argv: list[str], deadline: float) -> tuple[int | None, str, str
     try:
         out, err = proc.communicate(timeout=deadline)
         return proc.returncode, out, err
+    except KeyboardInterrupt:
+        # Never leave a server under vet running behind the user's back (R58).
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.kill()
+        raise
     except subprocess.TimeoutExpired:
         # EPERM: on macOS a group whose only member left is a zombie cannot be signalled.
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -134,12 +159,18 @@ def _scan_one(server: DiscoveredServer, vdir: Path, timeout: int):
             return VetResult(server.key, "error", None, reason[:200]), None
         if entry.get("status") != "scanned":
             return VetResult(server.key, "error", None,
-                             str(entry.get("error") or entry.get("status"))[:200]), None
+                             _plain_error(entry.get("error") or entry.get("status"))), None
         findings = [f for f in entry.get("findings", [])
                     if f.get("severity") in ("CRITICAL", "HIGH", "MEDIUM")]
-        top = "; ".join(f"{f['item']}: {f['message']}" for f in findings[:2])
-        detail = (entry.get("highest_severity") or "no findings") + (f" — {top}" if top else "")
-        result = VetResult(server.key, "scanned", entry.get("verdict"), detail)
+        serious = [f for f in findings if f.get("severity") in ("CRITICAL", "HIGH")]
+        counted = serious or findings
+        detail = (f"{len(counted)} {'high-severity' if serious else 'medium'} finding"
+                  f"{'' if len(counted) == 1 else 's'}") if counted else "no findings"
+        concerns = list(dict.fromkeys(CONCERNS.get(f.get("detector", ""), f.get("message", ""))
+                                      for f in counted))
+        result = VetResult(server.key, "scanned", entry.get("verdict"), detail,
+                           concerns=concerns or None)
+        result.definitions = entry.get("definitions") or []  # type: ignore[attr-defined]
         try:
             section = read_config_lock(lock).get(lock_name(server.key))
         except LockError:
@@ -149,6 +180,45 @@ def _scan_one(server: DiscoveredServer, vdir: Path, timeout: int):
         for path in (cfg, lock):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(path)
+
+
+def _plain_error(text: object) -> str:
+    """The vetter's error, minus the target echo and any Python class name it still carries."""
+    import re as _re
+
+    msg = str(text or "the check failed")
+    msg = _re.sub(r"^could not enumerate \S+: ", "", msg)
+    msg = _re.sub(r"\b[A-Z][A-Za-z]+(?:Error|Exception)\b", "", msg).strip(" :—-")
+    return (msg or "the check failed")[:200]
+
+
+def _defs_path(vdir: Path, key: str) -> Path:
+    import hashlib
+
+    return vdir / "definitions" / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".json")
+
+
+def _before_after(old: list[dict], new: list[dict], refs: list[str]) -> list[str]:
+    """For each changed ref: the description it had when vetted, and what it says now."""
+    def short(text: object) -> str:
+        t = " ".join(str(text or "").split())
+        return t if len(t) <= 160 else t[:157] + "…"
+
+    before = {d.get("ref"): d.get("description") for d in old if isinstance(d, dict)}
+    after = {d.get("ref"): d.get("description") for d in new if isinstance(d, dict)}
+    lines = []
+    for change in refs:
+        mark, ref = change[0], change[2:]
+        if mark == "+":
+            lines.append(f"added    {ref}: {short(after.get(ref))}")
+        elif mark == "-":
+            lines.append(f"removed  {ref}")
+        else:
+            lines.append(f"changed  {ref}")
+            if ref in before or ref in after:
+                lines.append(f"           was: {short(before.get(ref))}")
+                lines.append(f"           now: {short(after.get(ref))}")
+    return lines
 
 
 def _diff(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> list[str]:
@@ -162,7 +232,7 @@ def _diff(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> list[str]:
 
 
 def assess(servers: list[DiscoveredServer], home: Path, env, *, record: bool,
-           accept_changes: bool = False) -> list[VetResult]:
+           accept_changes: bool | list[str] = False) -> list[VetResult]:
     """Scan each server and compare it with its baseline. With `record`, write the merged
     lock and last-scan results; without it (verify) only report."""
     from gatehouse.frisk.lockfile.lock import (
@@ -184,14 +254,28 @@ def assess(servers: list[DiscoveredServer], home: Path, env, *, record: bool,
         where = "connecting to" if "url" in server.entry else "starting"
         print(f"  … {where} {server.key}", flush=True)
         result, section = _scan_one(server, servers_path.parent, timeout)
+        result.source = _shown(server.source, home)
         name = lock_name(server.key)
+        accepting = accept_changes is True or (
+            isinstance(accept_changes, list) and server.key in accept_changes)
+        definitions = getattr(result, "definitions", [])
+        defs_file = _defs_path(servers_path.parent, server.key)
         if section is not None:
             old = baseline.get(name)
             changes = _diff(old, section) if old is not None else []
-            if changes and not accept_changes:
+            if changes and not accepting:
                 result.changed = changes  # keep the old baseline: the user has not seen this
+                try:
+                    old_defs = json.loads(defs_file.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    old_defs = []
+                result.before_after = _before_after(old_defs, definitions, changes)
             else:
                 merged[name] = section
+                if changes:
+                    result.detail += " — change accepted as the new baseline"
+                if record and definitions:
+                    _write_private(defs_file, json.dumps(definitions))
         elif result.status == "scanned":
             result.status, result.detail = "error", "scanned but nothing to lock"
         results.append(result)
@@ -212,24 +296,43 @@ def assess(servers: list[DiscoveredServer], home: Path, env, *, record: bool,
     return results
 
 
+LABELS = {"pass": "passed", "warn": "warning", "fail": "FAILED", "changed": "CHANGED",
+          "error": "UNCHECKED"}
+
+
+def _shown(path: Path, home: Path) -> str:
+    try:
+        return "~/" + str(Path(path).resolve().relative_to(home.resolve()))
+    except ValueError:
+        return str(path)
+
+
 def render_vet(results: list[VetResult], *, during_setup: bool = False) -> str:
+    """Vet results a non-specialist can act on: what is wrong in plain words, where the server
+    is configured, and what to do about it (R52, R53, R55)."""
     if not results:
         return "Vet: no MCP servers to vet.\n"
-    marks = {"pass": "ok  ", "warn": "warn", "fail": "FAIL", "changed": "CHNG", "error": "ERR "}
-    lines = [f"Vet: {len(results)} MCP server(s)"]
+    lines = [f"Vet results ({len(results)} server{'' if len(results) == 1 else 's'}):"]
     for r in results:
-        lines.append(f"  [{marks[r.outcome]}] {r.key:<32} {r.outcome:<8} {r.detail}")
-        if r.changed:
-            lines.append(f"  {'':<7}CHANGED since it was vetted: {', '.join(r.changed[:6])}"
-                         + (" …" if len(r.changed) > 6 else ""))
-    bad = [r.key for r in results if r.outcome in ("fail", "error")]
-    changed = [r.key for r in results if r.outcome == "changed"]
-    if bad:
-        tail = " Setup still routes them through the firewall;" if during_setup else ""
-        lines.append(f"\n  !! {', '.join(bad)} did not pass.{tail} consider removing them.")
-    if changed:
-        lines.append(f"  !! {', '.join(changed)} changed since vetted — the old baseline is kept."
-                     "\n     Review, then accept with `gatehouse scan --all --accept-changes`.")
+        label = LABELS[r.outcome]
+        if r.outcome in ("pass", "warn"):
+            lines.append(f"  {label:<10} {r.key}")
+        elif r.outcome == "fail":
+            lines.append(f"  {label:<10} {r.key} — {'; '.join(r.concerns or [r.detail])} "
+                         f"({r.detail})")
+            lines.append(f"  {'':<10} To remove it: delete \"{r.name}\" from {r.source}, then run "
+                         "`gatehouse scan --all`.")
+        elif r.outcome == "changed":
+            lines.append(f"  {label:<10} {r.key} — changed since it was vetted:")
+            for line in r.before_after or [", ".join(r.changed or [])]:
+                lines.append(f"  {'':<12}{line}")
+        else:
+            lines.append(f"  {label:<10} {r.key} — could not be checked: {r.detail}")
+    if any(r.outcome == "fail" for r in results) and during_setup:
+        lines.append("  Servers that failed still run behind the firewall until you remove them.")
+    if any(r.outcome == "changed" for r in results):
+        lines.append("  A changed server keeps its old baseline until you accept the change: "
+                     "`gatehouse scan --all --accept-changes <server>` (or no name for all).")
     lines.append("  A pass means no known attack pattern matched — not proof a server is safe.")
     return "\n".join(lines) + "\n"
 
@@ -243,10 +346,59 @@ def _sandbox_note() -> str:
 
 # -- setup / uninstall ----------------------------------------------------------------------
 
+CLIENT_NAMES = {"claude-code": "Claude Code", "claude-desktop": "Claude Desktop",
+                "cursor": "Cursor"}
+
+
+def _ask(question: str, *, default: bool) -> bool | None:
+    """Ask on a terminal. None when there is no terminal to ask on; Ctrl-D answers "no"."""
+    if not sys.stdin.isatty():
+        return None
+    hint = "[Y/n]" if default else "[y/N]"
+    try:
+        answer = input(f"{question} {hint} ").strip().lower()
+    except EOFError:
+        print()
+        return False
+    return default if not answer else answer in ("y", "yes")
+
+
+def _consent(args: argparse.Namespace, question: str) -> bool | None:
+    if args.yes:
+        return True
+    sys.stdout.flush()
+    agreed = _ask(question, default=False)
+    if agreed is None:
+        print("Re-run with --yes to apply (or --dry-run to only preview).", file=sys.stderr)
+    return agreed
+
+
+def _summary(home: Path, env, applied: list[str]) -> str:
+    """What is true right after setup — per client, its real mode (R50)."""
+    lines = ["", "Done. Restart " + ", ".join(CLIENT_NAMES.get(c, c) for c in applied)
+             + " so the change takes effect.", ""]
+    modes = {}
+    for w in wiring(home, env):
+        if w.wired and w.config:
+            modes[w.client] = _mode_of(w.config)
+            what = ("firewall + read guard + self-protection" if w.kind == "hooks"
+                    else "firewall (MCP gateway)")
+            lines.append(f"  {CLIENT_NAMES.get(w.client, w.client):<15} {what}, "
+                         f"mode: {modes[w.client]}")
+    lines.append("")
+    if "claude-code" in modes:
+        lines.append("Active now: the read guard asks before an agent reads files with sensitive "
+                     "data, and the agent cannot change gatehouse or switch off its hooks.")
+    if any(m == "observe" for m in modes.values()):
+        lines.append("Firewall rules in observe mode log what they would block; nothing they "
+                     "match is stopped until you run `gatehouse mode enforce`.")
+    lines.append("Next: use your agent for a few days, then run `gatehouse report`. "
+                 "`gatehouse status` shows all of this again.")
+    return "\n".join(lines)
+
 
 def cmd_setup(args: argparse.Namespace) -> int:
     from gatehouse.tollbooth.config import gateway_version
-    from gatehouse.tollbooth.main import _consent
     from gatehouse.tollbooth.onboard import (
         OnboardError,
         apply_plan,
@@ -290,10 +442,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
         results = assess(to_vet, home, env, record=True)
         print(render_vet(results, during_setup=True))
         failing = [r for r in results if r.outcome not in ("pass", "warn")]
-        if failing and todo and not args.yes and sys.stdin.isatty():
-            answer = input("Some servers did not pass. Wire gatehouse anyway? [y/N] ")
-            if answer.strip().lower() not in ("y", "yes"):
-                print("Nothing changed in your client configs.")
+        if failing and todo and not args.yes:
+            go_on = _ask("Some servers need attention (above). Continue protecting your agents? "
+                         "Those servers stay behind the firewall until you remove them.",
+                         default=True)
+            if go_on is False:
+                print("Stopped. Your client configs were not changed.")
                 return 1
     if not todo:
         print("Clients already protected.")
@@ -306,19 +460,19 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(message)
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
-    names = ", ".join(cp.client.name for cp in todo)
-    print(f"\nNext: restart {names} so the change takes effect. Everything runs in observe "
-          "mode — nothing is blocked yet.\nRead guard: on for Claude Code — reads of restricted "
-          "files ask you first.\nCheck any time with `gatehouse status`; see what would have "
-          "been stopped with `gatehouse report`.")
+    print(_summary(home, env, [cp.client.name for cp in todo]))
     return 1 if refused else 0
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
     from gatehouse.tollbooth.main import cmd_uninstall as tb_uninstall
 
-    code = tb_uninstall(argparse.Namespace(client=args.client, yes=args.yes,
-                                           dry_run=args.dry_run))
+    try:
+        code = tb_uninstall(argparse.Namespace(client=args.client, yes=args.yes,
+                                               dry_run=args.dry_run))
+    except EOFError:
+        print("\nNothing changed.")
+        return 1
     servers_path, _, _ = _vet_paths(Path.home(), os.environ)
     if code == 0 and not args.dry_run and args.client is None and servers_path.exists():
         servers_path.unlink()  # it holds the servers' own env (tokens): do not leave it behind
@@ -557,8 +711,15 @@ def _servers_to_check(home: Path, env) -> list[DiscoveredServer]:
 
 def cmd_scan_all(args: argparse.Namespace) -> int:
     home, env = Path.home(), os.environ
-    results = assess(_servers_to_check(home, env), home, env, record=True,
-                     accept_changes=args.accept_changes)
+    servers = _servers_to_check(home, env)
+    accept = args.accept_changes or False
+    if isinstance(accept, list):
+        unknown = sorted(set(accept) - {sv.key for sv in servers})
+        if unknown:
+            print(f"gatehouse: no such server: {', '.join(unknown)} — names look like "
+                  "cursor/notes; see `gatehouse status`.", file=sys.stderr)
+            return 2
+    results = assess(servers, home, env, record=True, accept_changes=accept)
     print(render_vet(results), end="")
     return max((_RANK[r.outcome] for r in results), default=0)
 
@@ -598,15 +759,40 @@ def cmd_verify_all(_args: argparse.Namespace) -> int:
 # -- argv -----------------------------------------------------------------------------------
 
 
+HELP = {
+    "setup": ("Protect the AI agents on this machine: Claude Code (hooks), Claude Desktop and "
+              "Cursor (MCP gateway). Shows a plan first; vets each MCP server before routing it; "
+              "everything starts in observe mode.",
+              "examples:\n  gatehouse setup              show the plan, ask, then apply\n"
+              "  gatehouse setup --dry-run    only show the plan (starts nothing)\n"
+              "  gatehouse setup --client cursor --yes"),
+    "uninstall": ("Remove everything setup added and restore your agents' configs. Keeps your "
+                  "firewall configs and audit log.", "examples:\n  gatehouse uninstall"),
+    "status": ("One screen: is each agent protected, in which mode, the last vet results, and "
+               "whether the audit log is intact. Exits 1 when something needs attention.", None),
+    "mode": ("Switch every protected agent between observe (log what would be blocked) and "
+             "enforce (block it). Takes effect on the next tool call; restart Claude Desktop "
+             "or Cursor for their gateway.",
+             "examples:\n  gatehouse mode enforce\n  gatehouse mode observe"),
+}
+
+
 def _parser(verb: str) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=f"gatehouse {verb}")
+    description, epilog = HELP[verb]
+    import textwrap
+
+    parser = argparse.ArgumentParser(prog=f"gatehouse {verb}",
+                                     description=textwrap.fill(description, 79),
+                                     epilog=epilog,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     if verb in ("setup", "uninstall"):
         parser.add_argument("--client", choices=["claude-code", "claude-desktop", "cursor"],
-                            help="Only this client")
+                            help="Only this agent (default: every agent found)")
         consent = parser.add_mutually_exclusive_group()
         consent.add_argument("--yes", action="store_true", help="Apply without asking")
         consent.add_argument("--dry-run", action="store_true",
-                             help="Only show the plan (starts no server)")
+                             help="Only show the plan" + (" (starts no server)"
+                                                          if verb == "setup" else ""))
     if verb == "setup":
         parser.add_argument("--skip-scan", action="store_true",
                             help="Do not vet MCP servers before routing them")
@@ -629,16 +815,25 @@ def scan_all(argv: list[str]) -> int:
         prog="gatehouse scan --all",
         description="Vet every MCP server of every detected agent. Starts each server "
                     "(sandboxed on macOS). A server that changed since it was vetted keeps "
-                    "its old baseline unless you pass --accept-changes.")
-    parser.add_argument("--accept-changes", action="store_true",
-                        help="Re-baseline servers that changed since they were vetted")
+                    "its old baseline until you accept the change.",
+        epilog="examples:\n  gatehouse scan --all\n"
+               "  gatehouse scan --all --accept-changes cursor/notes\n"
+               "  gatehouse scan --all --accept-changes      accept every change",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--accept-changes", nargs="*", metavar="SERVER", default=None,
+                        help="Make the current definitions the new baseline — for the named "
+                             "servers (agent/name, as shown), or for every changed server")
     parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
-    return cmd_scan_all(parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    if args.accept_changes == []:
+        args.accept_changes = True
+    return cmd_scan_all(args)
 
 
 def verify_all(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="gatehouse verify --all",
-        description="Check every vetted server against its baseline (rug-pull detection).")
+        description="Check whether any vetted server has changed since it was vetted "
+                    "(a rug-pull). Changes nothing.")
     parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
     return cmd_verify_all(parser.parse_args(argv))

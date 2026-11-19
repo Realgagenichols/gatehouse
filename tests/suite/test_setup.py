@@ -126,12 +126,17 @@ def test_setup_protects_vets_guards_and_uninstall_restores(home, tmp_path):
     # R30/R32: setup vets first, flags the poisoned server, then wires all three clients.
     out = gh(home, "setup", "--yes")
     assert out.returncode == 0, out.stderr
-    assert "[FAIL] cursor/notes" in out.stdout and "[ok  ] claude-desktop/clock" in out.stdout
+    for expected in ("FAILED     cursor/notes", "passed     claude-desktop/clock",
+                     "instructions aimed at your AI", 'delete "notes" from ~/.cursor/mcp.json'):
+        assert expected in out.stdout, expected
     # Order (cold review HIGH-1): the plan and what vetting will start come first; servers are
     # started only after consent; verdicts are shown before the configs are rewritten.
     text = out.stdout
-    assert text.index("claude-code:") < text.index("will be started") < text.index("Vet:") \
-        < text.index("claude-code: protected")
+    assert text.index("claude-code:") < text.index("will be started") \
+        < text.index("Vet results") < text.index("claude-code: protected")
+    # R50: the summary states real modes and what is active now; never "nothing is blocked".
+    assert "Claude Code     firewall + read guard + self-protection, mode: observe" in text
+    assert "nothing is blocked" not in text
     hooks = json.loads(settings.read_text())
     assert json.loads(settings.read_text())["permissions"] == {"allow": ["Bash(ls:*)"]}
     pre = hooks["hooks"]["PreToolUse"]
@@ -219,7 +224,7 @@ def test_scan_all_vets_every_agent_and_exits_by_the_worst_verdict(home):
     write_json(home / ".claude.json", {"mcpServers": {"clock": fixture_server("benign")}})
     out = gh(home, "scan", "--all")
     assert out.returncode == 2, out.stdout + out.stderr
-    assert "[FAIL] cursor/notes" in out.stdout and "[ok  ] claude-code/clock" in out.stdout
+    assert "FAILED     cursor/notes" in out.stdout and "passed     claude-code/clock" in out.stdout
     # The server changed since it was vetted: reported, baseline kept, until accepted.
     write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"notes": fixture_server("benign")}})
     assert gh(home, "scan", "--all").returncode == 2
