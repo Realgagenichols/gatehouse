@@ -8,6 +8,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -68,6 +69,9 @@ class Rule(BaseModel):
     server: str = "*"
     tool: str = "*"
     where: dict[str, Matcher] = {}
+    # Optional plain-language "what this guards against", shown in the message
+    # when the rule fires. Written to follow "guards against …".
+    description: str | None = None
 
     @model_validator(mode="after")
     def _name_not_reserved(self) -> "Rule":
@@ -130,19 +134,83 @@ def _rule_matches(rule: Rule, server: str, tool: str, args: dict[str, object]) -
     return True
 
 
-def _message(decision: Decision, rule_name: str | None, server: str, tool: str) -> str:
+# What the rules `gatehouse setup` writes guard against — used when a rule of
+# that name carries no `description` of its own, so configs written before the
+# field existed explain themselves too. starter.py renders these into new ones.
+KNOWN_RULE_DESCRIPTIONS: dict[str, str] = {
+    "no-pipe-to-shell": "piping a download straight into a shell",
+    "credential-file-read": "reading a credential file (SSH key, AWS credentials, .env)",
+    "credential-file-cat": "reading a credential file through the shell",
+    "destructive-rm": "recursively deleting /, ~ or $HOME",
+    "force-push": "force-pushing, which rewrites remote git history",
+    "curl-upload": "uploading a local file to a remote host with curl",
+}
+
+# Who reads the message. "hook": Claude Code — a require-approval becomes its
+# own prompt, and the config is re-read on every call. "gateway": an MCP client
+# (Claude Desktop, Cursor) — there is no prompt, and the gateway reads its
+# config once, at start.
+Surface = Literal["gateway", "hook"]
+_CLAUDE_TOOLS_SERVER = "claude"  # mirrors config.VIRTUAL_SERVER (config imports this module)
+
+
+def call_label(server: str, tool: str) -> str:
+    """How a call is named to the user: Claude Code's own tools by their name,
+    an MCP tool as server/tool."""
+    return tool if server == _CLAUDE_TOOLS_SERVER else f"{server}/{tool}"
+
+
+def config_label(config_hint: str | None) -> str:
+    return config_hint or "the firewall config"
+
+
+def _message(
+    decision: Decision,
+    rule: Rule | None,
+    server: str,
+    tool: str,
+    surface: Surface = "gateway",
+    config_hint: str | None = None,
+) -> str:
     # Messages name the rule and tool but NEVER argument values (S1).
-    call = f"{server}/{tool}"
+    call = call_label(server, tool)
+    where = config_label(config_hint)
+    restart = " and restart this app" if surface == "gateway" else ""
+    name = repr(rule.name) if rule else None
+    guards = (rule.description or KNOWN_RULE_DESCRIPTIONS.get(rule.name)) if rule else None
+    if decision is Decision.REQUIRE_APPROVAL and surface == "hook":
+        if rule is None:
+            why = " — the firewall asks about every call no rule covers"
+        elif guards:
+            why = f" — rule {name} guards against {guards}"
+        else:
+            why = f" (rule {name})"
+        return f"gatehouse: {call} needs your approval{why}. Approving allows this one call."
     if decision is Decision.REQUIRE_APPROVAL:
+        no_prompt = "this app has no way to ask you"
+        if rule is None:
+            return (
+                f"gatehouse: {call} was blocked — the firewall asks for approval on every "
+                f"call no rule covers, and {no_prompt}. To allow it, add an allow rule in "
+                f"{where}{restart}."
+            )
+        why = f"guards against {guards} and asks" if guards else "asks"
         return (
-            f"gatehouse: {call} requires approval (rule {rule_name!r}). "
-            "To permit this call, add an allow rule for it in tollbooth.yaml "
-            "and restart the gateway."
+            f"gatehouse: {call} was blocked — rule {name} {why} for approval, and "
+            f"{no_prompt}. To allow it, set that rule's action to allow in {where}{restart}."
         )
     if decision is Decision.DENY:
-        by = f"policy rule {rule_name!r}" if rule_name else "the default policy"
-        return f"gatehouse: {call} denied by {by}."
-    by = f"rule {rule_name!r}" if rule_name else "default policy"
+        if rule is None:
+            return (
+                f"gatehouse: {call} was blocked — the firewall blocks every call no rule "
+                f"allows. To allow it, add an allow rule in {where}{restart}."
+            )
+        why = f" — rule {name} guards against {guards}" if guards else f" by rule {name}"
+        return (
+            f"gatehouse: {call} was blocked{why}. To allow it, edit or remove that rule "
+            f"in {where}{restart}."
+        )
+    by = f"rule {rule.name!r}" if rule else "default policy"
     return f"gatehouse: {call} allowed by {by}."
 
 
@@ -152,6 +220,9 @@ def evaluate(
     args: dict[str, object],
     rules: list[Rule],
     default: Decision,
+    *,
+    surface: Surface = "gateway",
+    config_hint: str | None = None,
 ) -> PolicyResult:
     """Resolve a tool call to a decision: first matching rule wins (R2)."""
     for rule in rules:
@@ -159,10 +230,10 @@ def evaluate(
             return PolicyResult(
                 decision=rule.action,
                 rule_name=rule.name,
-                message=_message(rule.action, rule.name, server, tool),
+                message=_message(rule.action, rule, server, tool, surface, config_hint),
             )
     return PolicyResult(
         decision=default,
         rule_name=None,
-        message=_message(default, None, server, tool),
+        message=_message(default, None, server, tool, surface, config_hint),
     )

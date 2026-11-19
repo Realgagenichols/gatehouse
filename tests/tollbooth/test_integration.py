@@ -107,7 +107,7 @@ async def test_fail_closed_full_stack(tmp_path):
     async with create_connected_server_and_client_session(gateway.server) as client:
         result = await client.call_tool("fs_read_file", {"path": "/x"})
     assert result.isError is True
-    assert "fail-closed" in result.content[0].text
+    assert "could not run" in result.content[0].text
     [event] = [json.loads(line) for line in audit_stream.getvalue().splitlines()]
     assert event["reason_id"] == "interceptor-failure:boom"
 
@@ -155,14 +155,14 @@ audit_log: {audit_path}
         # M2 acceptance: secret-bearing result arrives redacted over real stdio
         leaked = await session.call_tool("echo_leak", {})
         assert leaked.isError is False
-        assert "AKIAIOSFODNN7EXAMPLE" not in leaked.content[0].text
+        assert "AKIAIOSFODNN7REALKEY" not in leaked.content[0].text
         assert "[REDACTED-IN-TRANSIT:aws-access-key]" in leaked.content[0].text
 
         # M2 acceptance: PAN in request args blocked before reaching upstream
-        blocked = await session.call_tool("echo_echo", {"text": "card 4111111111111111"})
+        blocked = await session.call_tool("echo_echo", {"text": "card 4539578763621486"})
         assert blocked.isError is True
         assert "pan" in blocked.content[0].text
-        assert "4111111111111111" not in blocked.content[0].text
+        assert "4539578763621486" not in blocked.content[0].text
 
     audit_text = audit_path.read_text()
     events = [json.loads(line) for line in audit_text.splitlines()]
@@ -183,8 +183,8 @@ audit_log: {audit_path}
     # leak call share one call id.
     assert len({e["session"] for e in events}) == 1
     assert decisions[2]["call_id"] == decisions[3]["call_id"]
-    assert "4111111111111111" not in audit_text
-    assert "AKIAIOSFODNN7EXAMPLE" not in audit_text
+    assert "4539578763621486" not in audit_text
+    assert "AKIAIOSFODNN7REALKEY" not in audit_text
 
 
 DLP_CONFIG = """
@@ -204,14 +204,14 @@ async def test_full_stack_dlp_redaction_and_blocking(tmp_path):
     audit_stream = io.StringIO()
     gateway = build_gateway(load_config(config_path), audit_stream=audit_stream)
     fs = FakeUpstream(
-        "fs", {"read_file": lambda args: f"aws_key=AKIAIOSFODNN7EXAMPLE in {args['path']}"}
+        "fs", {"read_file": lambda args: f"aws_key=AKIAIOSFODNN7REALKEY in {args['path']}"}
     )
     gateway.upstreams = {"fs": fs}
 
     async with create_connected_server_and_client_session(gateway.server) as client:
         redacted = await client.call_tool("fs_read_file", {"path": "/app/.env"})
         blocked = await client.call_tool(
-            "fs_read_file", {"path": "/notes/card-4111111111111111.txt"}
+            "fs_read_file", {"path": "/notes/card-4539578763621486.txt"}
         )
 
     assert redacted.isError is False
@@ -222,8 +222,8 @@ async def test_full_stack_dlp_redaction_and_blocking(tmp_path):
     assert len(fs.calls) == 1
 
     audit_text = audit_stream.getvalue()
-    assert "AKIAIOSFODNN7EXAMPLE" not in audit_text
-    assert "4111111111111111" not in audit_text
+    assert "AKIAIOSFODNN7REALKEY" not in audit_text
+    assert "4539578763621486" not in audit_text
     events = [json.loads(line) for line in audit_text.splitlines()]
     assert events[1]["reason_id"] == "redacted:aws-access-key"
     assert events[2]["reason_id"] == "dlp:pan"
@@ -242,7 +242,7 @@ async def test_concurrent_calls_no_redaction_bleed(tmp_path):
             "fs",
             {
                 "read_file": lambda args: (
-                    f"file {args['n']}: ssn 123-45-6789"
+                    f"file {args['n']}: ssn 123-45-6780"
                     if args["secret"]
                     else f"file {args['n']}: clean"
                 )
@@ -295,7 +295,7 @@ async def test_m3_audit_trail_end_to_end(tmp_path):
     leaky = FakeUpstream(
         "fs",
         {
-            "read_file": lambda args: f"key AKIAIOSFODNN7EXAMPLE in {args['path']}",
+            "read_file": lambda args: f"key AKIAIOSFODNN7REALKEY in {args['path']}",
             "write_file": lambda args: "ok",
         },
     )
@@ -318,7 +318,7 @@ async def test_m3_audit_trail_end_to_end(tmp_path):
     head = verify_chain(log_path)
     assert head.events >= 4  # session-start, request, redaction, deny
     log_text = log_path.read_text(encoding="utf-8")
-    assert "AKIAIOSFODNN7EXAMPLE" not in log_text  # R10: post-enforcement only
+    assert "AKIAIOSFODNN7REALKEY" not in log_text  # R10: post-enforcement only
 
     # R9: every event carries the session; request/result correlate
     session = logger.session_id
@@ -337,7 +337,7 @@ async def test_m3_audit_trail_end_to_end(tmp_path):
     assert "/project/a" in timeline  # recorded args rendered (full mode)
     assert "[REDACTED-IN-TRANSIT:aws-access-key]" in timeline
     assert "no-writes" in timeline
-    assert "AKIAIOSFODNN7EXAMPLE" not in timeline
+    assert "AKIAIOSFODNN7REALKEY" not in timeline
 
 
 def _hook_config(tmp_path, audit_path):
@@ -452,7 +452,7 @@ def test_installed_binary_hook_acceptance(tmp_path):
     assert "no-curl-pipe-sh" in pre_out["hookSpecificOutput"]["permissionDecisionReason"]
 
     # Post: a planted AWS key in the tool_response comes back redacted in place.
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = "AKIAIOSFODNN7REALKEY"
     post = invoke(
         "post",
         {"session_id": "cc-acc", "tool_name": "Bash",
@@ -623,11 +623,11 @@ audit_log: {audit_path}
 
         leaked = await session.call_tool("remote_leak", {})
         assert leaked.isError is False
-        assert "AKIAIOSFODNN7EXAMPLE" not in leaked.content[0].text
+        assert "AKIAIOSFODNN7REALKEY" not in leaked.content[0].text
         assert "[REDACTED-IN-TRANSIT:aws-access-key]" in leaked.content[0].text
 
     audit_text = audit_path.read_text(encoding="utf-8")
-    assert "AKIAIOSFODNN7EXAMPLE" not in audit_text
+    assert "AKIAIOSFODNN7REALKEY" not in audit_text
 
 
 async def test_subprocess_gateway_observe_mode(tmp_path):
@@ -666,7 +666,7 @@ audit:
         assert (shouted.isError, shouted.content[0].text) == (False, "HI")
         leaked = await session.call_tool("echo_leak", {})
         assert leaked.isError is False
-        assert leaked.content[0].text == "creds: AKIAIOSFODNN7EXAMPLE ok"
+        assert leaked.content[0].text == "creds: AKIAIOSFODNN7REALKEY ok"
 
     audit_text = audit_path.read_text()
     decisions = [
@@ -680,7 +680,7 @@ audit:
         ("result", "redact", "aws-access-key"),
     ]
     assert all(e["decision"] == "allow" for e in decisions)
-    assert "AKIAIOSFODNN7EXAMPLE" not in audit_text
+    assert "AKIAIOSFODNN7REALKEY" not in audit_text
 
 
 async def test_gateway_observe_does_not_record_result_of_would_be_denied_call(tmp_path):

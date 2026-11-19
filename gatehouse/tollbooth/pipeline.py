@@ -11,7 +11,14 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from gatehouse.tollbooth.audit import AuditLogger
-from gatehouse.tollbooth.policy import Decision, PolicyResult, Rule, evaluate
+from gatehouse.tollbooth.policy import (
+    Decision,
+    PolicyResult,
+    Rule,
+    Surface,
+    call_label,
+    evaluate,
+)
 
 log = logging.getLogger(__name__)
 
@@ -91,10 +98,13 @@ class BlockResult(Exception):
     blocks). M2's DLP per-pattern `block` override uses this.
     """
 
-    def __init__(self, reason_id: str):
+    def __init__(self, reason_id: str, detail: str | None = None):
         # reason_id is a rule/pattern identifier — never detected content.
+        # detail: optional plain-language "why", shown to the user after
+        # "the result of X was withheld — "; never detected content either.
         super().__init__(reason_id)
         self.reason_id = reason_id
+        self.detail = detail
 
 
 class RequestInterceptor(Protocol):
@@ -117,12 +127,24 @@ class PolicyInterceptor:
 
     name = "policy"
 
-    def __init__(self, rules: list[Rule], default: Decision):
+    def __init__(
+        self,
+        rules: list[Rule],
+        default: Decision,
+        *,
+        surface: Surface = "gateway",
+        config_hint: str | None = None,
+    ):
         self.rules = rules
         self.default = default
+        self.surface = surface
+        self.config_hint = config_hint
 
     def check_request(self, call: ToolCall) -> PolicyResult:
-        return evaluate(call.server, call.tool, call.args, self.rules, self.default)
+        return evaluate(
+            call.server, call.tool, call.args, self.rules, self.default,
+            surface=self.surface, config_hint=self.config_hint,
+        )
 
 
 class Pipeline:
@@ -256,8 +278,9 @@ class Pipeline:
                     decision=Decision.DENY,
                     rule_name=None,
                     message=(
-                        f"gatehouse: {call.server}/{call.tool} denied — security check "
-                        f"{interceptor.name!r} failed and the gateway is fail-closed."
+                        f"gatehouse: {call_label(call.server, call.tool)} was blocked — "
+                        f"the {interceptor.name!r} check could not run, and the firewall "
+                        "blocks a call it cannot check (policy.failure_mode: closed)."
                     ),
                 ), f"interceptor-failure:{interceptor.name}"
             if result.decision is not Decision.ALLOW:
@@ -300,10 +323,13 @@ class Pipeline:
                 transformed.extend(r for r in reason_ids if r not in transformed)
             except BlockResult as block:
                 # Intentional verdict — honored regardless of fail_open.
+                detail = getattr(block, "detail", None) or (
+                    f"the {interceptor.name!r} check flagged it ({block.reason_id})"
+                )
                 raise _ResultWithheld(
                     block.reason_id,
-                    f"gatehouse: result of {call.server}/{call.tool} blocked by "
-                    f"security check {interceptor.name!r} ({block.reason_id}).",
+                    f"gatehouse: the result of {call_label(call.server, call.tool)} was "
+                    f"withheld — {detail}.",
                 ) from block
             except _ResultWithheld:
                 raise
@@ -313,9 +339,10 @@ class Pipeline:
                     continue
                 raise _ResultWithheld(
                     f"interceptor-failure:{interceptor.name}",
-                    f"gatehouse: result of {call.server}/{call.tool} withheld — "
-                    f"security check {interceptor.name!r} failed and the gateway "
-                    "is fail-closed.",
+                    f"gatehouse: the result of {call_label(call.server, call.tool)} was "
+                    f"withheld — the {interceptor.name!r} check could not run, and the "
+                    "firewall withholds a result it cannot check (policy.failure_mode: "
+                    "closed).",
                 ) from exc
         return content, transformed, skipped
 
@@ -408,8 +435,9 @@ class Pipeline:
             )
             return _ResultWithheld(
                 f"withheld:{','.join(ids) or where}",
-                f"gatehouse: result of {call.server}/{call.tool} withheld — "
-                "sensitive data in structured content could not be redacted.",
+                f"gatehouse: the result of {call_label(call.server, call.tool)} was "
+                "withheld — it has sensitive data in a number or a field name, which "
+                "cannot be masked without corrupting the result.",
             )
 
         def walk(node: object) -> object:

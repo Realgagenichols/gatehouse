@@ -11,12 +11,20 @@ and use per-match validators instead (Luhn for PANs, placeholder rejection for
 key=value assignments).
 """
 
+import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 
 from gatehouse.tollbooth.pipeline import BlockResult, ResultEdit, ToolCall
-from gatehouse.tollbooth.policy import Decision, PolicyResult
+from gatehouse.tollbooth.policy import (
+    Decision,
+    PolicyResult,
+    Surface,
+    call_label,
+    config_label,
+)
 
 
 @dataclass(frozen=True)
@@ -156,6 +164,61 @@ def _bearer_is_real(match: re.Match[str]) -> bool:
     return _token_is_real(match) and not _REFERENCE.match(value)
 
 
+# -- well-known example values (suite R43) -----------------------------------
+# Values that documentation and test suites use BECAUSE they are not real: the
+# keys AWS prints in its own docs, the card numbers payment processors publish
+# for testing, SSNs that were never issued, a database on this machine. Blocking
+# them stops ordinary test and README writing and protects nothing. Each
+# exemption is an exact value or an exact syntactic family — a real value next
+# to one is still found.
+
+# Card numbers published for testing (Stripe, PayPal, Adyen, Braintree docs).
+TEST_CARD_NUMBERS = frozenset({
+    "4111111111111111", "4242424242424242", "4012888888881881", "4000056655665556",
+    "4000000000000002", "4000000000000069", "4000000000000077", "4000000000000119",
+    "4000000000000127", "4000000000000341", "4000000000003063", "4000000000003220",
+    "4000000000009979", "4000000000009987", "4000000000009995", "4000002500003155",
+    "4000002760003184", "4917610000000000",
+    "5555555555554444", "5105105105105100", "5200828282828210", "5454545454545454",
+    "2223003122003222", "2223000048400011",
+    "378282246310005", "371449635398431", "378734493671000",
+    "6011111111111117", "6011000990139424", "6011981111111113",
+})
+# Never issued, and printed everywhere: the textbook example, the 1938 wallet
+# insert, and the SSA's own pamphlet number.
+EXAMPLE_SSNS = frozenset({"123-45-6789", "078-05-1120", "219-09-9999"})
+_LOOPBACK_HOST = re.compile(r"(?i)^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$")
+
+
+def _pan_is_real(match: re.Match[str]) -> bool:
+    digits = "".join(c for c in match.group() if c.isdigit())
+    return luhn_check(digits) and digits not in TEST_CARD_NUMBERS
+
+
+def _aws_key_is_real(match: re.Match[str]) -> bool:
+    """AWS's documentation keys all end in EXAMPLE (`AKIAIOSFODNN7EXAMPLE`)."""
+    return not match.group().endswith("EXAMPLE")
+
+
+def _aws_secret_is_real(match: re.Match[str]) -> bool:
+    """…and its documentation secrets in EXAMPLEKEY."""
+    return not match.group("value").endswith("EXAMPLEKEY") and _assignment_value_is_real(match)
+
+
+def _connection_is_remote(match: re.Match[str]) -> bool:
+    """A connection string to this machine holds a development password. The
+    host is whatever follows the LAST `@` of the authority, as a URL parser
+    reads it — `user:pw@localhost@db.example.com` is not loopback."""
+    authority = re.split(r"[/?#]", match.group("host"), maxsplit=1)[0].rstrip("\"'`),;.>")
+    if "@" in authority:
+        return True
+    if authority.startswith("["):
+        host = authority[: authority.find("]") + 1]
+    else:
+        host = authority.split(":", 1)[0]
+    return not _LOOPBACK_HOST.match(host)
+
+
 # PAN brand formats (Visa / Mastercard incl. 2-series / Amex / Discover), Luhn-gated.
 _PAN = (
     r"\b(?:"
@@ -182,7 +245,9 @@ _KEY_END = r"""\\?['"]?\s*[=:]\s*\\?['"]?"""
 
 PATTERNS: list[Pattern] = [
     # Exact-format secrets — specificity 3.
-    Pattern("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), 3),
+    Pattern(
+        "aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), 3, validator=_aws_key_is_real
+    ),
     Pattern(
         "github-token",
         re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{60,}\b"),
@@ -241,19 +306,26 @@ PATTERNS: list[Pattern] = [
             + r"(?P<value>[A-Za-z0-9/+=]{40})"
         ),
         2,
-        validator=_assignment_value_is_real,
+        validator=_aws_secret_is_real,
     ),
-    Pattern("pan", re.compile(_PAN), 2, validator=lambda m: luhn_check(m.group())),
+    Pattern("pan", re.compile(_PAN), 2, validator=_pan_is_real),
     Pattern(
         "connection-string",
         # Credentials (user:pass@) required: a plain DB URL is not sensitive.
         re.compile(
             r"(?i)\b(?:jdbc:)?(?:mongodb(?:\+srv)?|mysql|postgres(?:ql)?|redis|amqp|mssql)"
-            r"://[^\s/@:]*:[^\s@]+@\S+"
+            r"://[^\s/@:]*:[^\s@]+@(?P<host>\S+)"
         ),
         2,
+        validator=_connection_is_remote,
     ),
-    Pattern("ssn", re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"), 2),
+    Pattern(
+        "ssn",
+        # Areas 000, 666 and 900-999, group 00 and serial 0000 are never issued.
+        re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"),
+        2,
+        validator=lambda m: m.group() not in EXAMPLE_SSNS,
+    ),
     Pattern(
         "us-phone",
         # Separators are mandatory: 10 bare digits are more often ids than phones.
@@ -304,6 +376,52 @@ PATTERNS: list[Pattern] = [
 ]
 
 PATTERN_IDS = frozenset(p.id for p in PATTERNS)
+
+# What each pattern finds, in the user's words: (one, several).
+PATTERN_LABELS: dict[str, tuple[str, str]] = {
+    "aws-access-key": ("an AWS access key", "AWS access keys"),
+    "github-token": ("a GitHub token", "GitHub tokens"),
+    "anthropic-api-key": ("an Anthropic API key", "Anthropic API keys"),
+    "openai-api-key": ("an OpenAI API key", "OpenAI API keys"),
+    "slack-token": ("a Slack token", "Slack tokens"),
+    "stripe-key": ("a Stripe live key", "Stripe live keys"),
+    "google-api-key": ("a Google API key", "Google API keys"),
+    "jwt": ("a signed login token (JWT)", "signed login tokens (JWT)"),
+    "private-key-pem": ("a private key", "private keys"),
+    "aws-secret-key": ("an AWS secret key", "AWS secret keys"),
+    "pan": ("a card number", "card numbers"),
+    "connection-string": (
+        "a database address with a password", "database addresses with passwords"
+    ),
+    "ssn": ("a Social Security number", "Social Security numbers"),
+    "us-phone": ("a phone number", "phone numbers"),
+    "api-key-assignment": ("an API key", "API keys"),
+    "password-assignment": ("a password", "passwords"),
+    "bearer-token": ("an access token", "access tokens"),
+}
+
+
+def _and(items: Sequence[str]) -> str:
+    items = list(items)
+    if len(items) <= 1:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def describe_kinds(pattern_ids: Sequence[str]) -> str:
+    """`a card number and an AWS access key` — kinds, never values."""
+    return _and([PATTERN_LABELS.get(p, (p, p))[0] for p in pattern_ids])
+
+
+def _counted(pattern_id: str, n: int) -> str:
+    one, several = PATTERN_LABELS.get(pattern_id, (f"a {pattern_id}", pattern_id))
+    return f"1 {one.split(' ', 1)[1]}" if n == 1 else f"{n} {several}"
+
+
+def describe_counts(counts: dict[str, int]) -> str:
+    """`2 Social Security numbers and 1 card number` — most frequent first."""
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return _and([_counted(p, n) for p, n in ordered])
 
 # Redaction marker. The "-IN-TRANSIT" suffix is provenance (backlog D4): a bare
 # `[REDACTED:x]` reads to a language model as "already handled / safe", so it
@@ -373,6 +491,38 @@ REQUEST_ACTIONS = ("block", "allow")
 # server name mirrors config.VIRTUAL_SERVER (config imports this module).
 FILE_AUTHORING_SERVER = "claude"
 FILE_AUTHORING_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
+# Claude Code's file tools and the argument that names the file (suite R44).
+FILE_PATH_ARGS = {
+    "Write": "file_path",
+    "Edit": "file_path",
+    "MultiEdit": "file_path",
+    "Read": "file_path",
+    "NotebookEdit": "notebook_path",
+}
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def path_is_exempt(call: ToolCall, patterns: Sequence[str]) -> bool:
+    """Does this file-tool call name a file under `dlp.exempt_paths`?
+
+    Globs match the whole path (`*` crosses `/`, so `**` works as expected);
+    `~` expands; a pattern without wildcards also covers everything beneath
+    it; a relative pattern (`tests/fixtures/*`) matches at any depth. The
+    path is normalized first, so `exempt/../secret` is not `exempt/`."""
+    if not patterns or call.server != FILE_AUTHORING_SERVER:
+        return False
+    raw = call.args.get(FILE_PATH_ARGS.get(call.tool, ""))
+    if not isinstance(raw, str) or not raw:
+        return False
+    path = os.path.normpath(os.path.expanduser(raw))
+    for pattern in patterns:
+        pattern = os.path.normpath(os.path.expanduser(pattern))
+        candidates = [pattern] if os.path.isabs(pattern) else [pattern, f"*/{pattern}"]
+        if not _GLOB_CHARS.search(pattern):
+            candidates += [f"{c}/*" for c in list(candidates)]
+        if any(fnmatchcase(path, c) for c in candidates):
+            return True
+    return False
 PII_PATTERN_IDS = frozenset({"us-phone"})
 RESULT_ACTIONS = ("redact", "block", "allow")
 
@@ -417,11 +567,52 @@ class DlpRequestInterceptor:
 
     name = "dlp-request"
 
-    def __init__(self, overrides: dict[str, str] | None = None):
+    def __init__(
+        self,
+        overrides: dict[str, str] | None = None,
+        *,
+        exempt_paths: Sequence[str] = (),
+        surface: Surface = "gateway",
+        config_hint: str | None = None,
+    ):
         self.overrides = overrides or {}
         _validate_overrides(self.overrides, REQUEST_ACTIONS, "request")
+        self.exempt_paths = tuple(exempt_paths)
+        self.surface = surface
+        self.config_hint = config_hint
+
+    def _blocked_message(self, call: ToolCall, found: list[str]) -> str:
+        # Names the kind(s) of data, NEVER the matched values (R6, S1).
+        label = call_label(call.server, call.tool)
+        kinds = describe_kinds(found)
+        where = config_label(self.config_hint)
+        override = f"set `requests: allow` under `dlp.overrides` for {', '.join(found)}"
+        if self.surface == "gateway":
+            return (
+                f"gatehouse: {label} was blocked — its arguments look like they contain "
+                f"{kinds}, so nothing was sent to {call.server}. Remove the value and try "
+                f"again; to allow this kind of value, {override} in {where} and restart "
+                "this app."
+            )
+        if call.server == FILE_AUTHORING_SERVER and call.tool in FILE_PATH_ARGS:
+            return (
+                f"gatehouse: {label} was blocked — the content looks like it contains "
+                f"{kinds}. If these are test or example values, add the file or its "
+                f"folder to `dlp.exempt_paths` in {where}; otherwise leave them out."
+            )
+        return (
+            f"gatehouse: {label} was blocked — its input looks like it contains {kinds}. "
+            "Leave the value out (read it from an environment variable or a file "
+            f"instead); to allow this kind of value, {override} in {where}."
+        )
 
     def check_request(self, call: ToolCall) -> PolicyResult:
+        if path_is_exempt(call, self.exempt_paths):
+            return PolicyResult(
+                decision=Decision.ALLOW,
+                rule_name=None,
+                message=f"gatehouse: {call.server}/{call.tool} is on an exempt path.",
+            )
         authoring = call.server == FILE_AUTHORING_SERVER and call.tool in FILE_AUTHORING_TOOLS
         found: set[str] = set()
         for text in _iter_strings(call.args):
@@ -434,12 +625,7 @@ class DlpRequestInterceptor:
             return PolicyResult(
                 decision=Decision.DENY,
                 rule_name=f"dlp:{names}",
-                # Names the pattern(s), NEVER the matched values (R6, S1).
-                message=(
-                    f"gatehouse: {call.server}/{call.tool} blocked — sensitive data "
-                    f"detected in arguments ({names}). The flagged values were not "
-                    "forwarded upstream."
-                ),
+                message=self._blocked_message(call, sorted(found)),
             )
         return PolicyResult(
             decision=Decision.ALLOW,
@@ -453,21 +639,30 @@ class DlpResultInterceptor:
 
     name = "dlp-result"
 
-    def __init__(self, overrides: dict[str, str] | None = None):
+    def __init__(
+        self, overrides: dict[str, str] | None = None, *, exempt_paths: Sequence[str] = ()
+    ):
         self.overrides = overrides or {}
         _validate_overrides(self.overrides, RESULT_ACTIONS, "result")
+        self.exempt_paths = tuple(exempt_paths)
 
     def _action(self, pattern_id: str) -> str:
         return self.overrides.get(pattern_id, "redact")
 
     def check_result(self, call: ToolCall, content: str) -> ResultEdit:
+        if path_is_exempt(call, self.exempt_paths):
+            return ResultEdit(content=content)
         detections = scan(content)
         blocked = sorted(
             {d.pattern_id for d in detections if self._action(d.pattern_id) == "block"}
         )
         if blocked:
             # Intentional verdict: survives fail-open (BlockResult contract).
-            raise BlockResult(",".join(blocked))
+            raise BlockResult(
+                ",".join(blocked),
+                f"it contains {describe_kinds(blocked)}, which the firewall is set to "
+                "withhold rather than mask",
+            )
         redactions = [d for d in detections if self._action(d.pattern_id) == "redact"]
         # Right-to-left so earlier spans stay valid as the text shrinks/grows.
         for det in reversed(redactions):

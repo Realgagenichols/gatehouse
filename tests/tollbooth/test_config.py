@@ -83,7 +83,7 @@ class TestLoadConfig:
             load_config(write_config(tmp_path, "servers: [unclosed"))
 
     def test_missing_file_rejected(self, tmp_path):
-        with pytest.raises(ConfigError, match="No such"):
+        with pytest.raises(ConfigError, match="absent.yaml does not exist"):
             load_config(tmp_path / "absent.yaml")
 
     def test_matcher_with_multiple_operators_rejected(self, tmp_path):

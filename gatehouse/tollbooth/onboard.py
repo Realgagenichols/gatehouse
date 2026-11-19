@@ -735,9 +735,14 @@ def _apply_client(plan: InitPlan, cp: ClientPlan, backups: Path) -> None:
     """Write the gateway config (unless reused), back up, transform the client
     file. A failure removes a config WE just created, so a re-run works."""
     if not cp.reuse_config:
-        servers = cp.servers if cp.client.kind == "gateway" else {}
+        gateway = cp.client.kind == "gateway"
         _write_new_private(
-            cp.config_path, render_starter_config(servers=servers, audit_log=plan.audit_log)
+            cp.config_path,
+            render_starter_config(
+                servers=cp.servers if gateway else {},
+                audit_log=plan.audit_log,
+                claude_code=not gateway,
+            ),
         )
     try:
         if cp.client.path.exists():

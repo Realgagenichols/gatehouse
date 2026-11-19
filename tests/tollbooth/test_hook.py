@@ -12,7 +12,7 @@ from gatehouse.tollbooth.hook import (
     run_hook,
 )
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+AWS_KEY = "AKIAIOSFODNN7REALKEY"
 
 # A hooks-style config: no upstream needed for the virtual `claude` server;
 # `github` is declared so a rule may target MCP tools seen via hooks.
@@ -257,7 +257,7 @@ class TestFailClosed:
         assert code == 0
         out = json.loads(stdout.getvalue())
         assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert "failed closed" in out["hookSpecificOutput"]["permissionDecisionReason"]
+        assert "so it was blocked" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
     def test_malformed_stdin_withholds_post(self, hook_config):
         config, _ = hook_config
@@ -265,7 +265,7 @@ class TestFailClosed:
         assert run_hook("post", str(config), io.StringIO("{not json"), stdout) == 0
         out = json.loads(stdout.getvalue())
         # No response to take a shape from (suite R23): warn next to the result.
-        assert "failed closed" in out["hookSpecificOutput"]["additionalContext"]
+        assert "so it was withheld" in out["hookSpecificOutput"]["additionalContext"]
 
     def test_broken_config_fails_closed_not_open(self, tmp_path):
         config = tmp_path / "tollbooth.yaml"
@@ -307,12 +307,12 @@ class TestPostPathStructuredLeaves:
 
     def test_pan_as_json_number_withholds(self, hook_config):
         config, _ = hook_config
-        _, out = run("post", config, post_payload("Read", {}, {"card": 4111111111111111}))
+        _, out = run("post", config, post_payload("Read", {}, {"card": 4539578763621486}))
         # Suite R23: a string would not match Read's dict output and Claude
         # Code would silently keep the original — the shape is kept, emptied.
         assert out["hookSpecificOutput"]["updatedToolOutput"] == {"card": 0}
         assert "withheld" in out["hookSpecificOutput"]["additionalContext"]
-        assert "4111111111111111" not in json.dumps(out)
+        assert "4539578763621486" not in json.dumps(out)
 
     def test_secret_as_dict_key_withholds(self, hook_config):
         config, _ = hook_config
@@ -393,7 +393,7 @@ class TestObserveMode:
         path, log = observe_config
         code, output = run("post", path, {
             "session_id": "s1", "tool_name": "mcp__github__get_card",
-            "tool_input": {}, "tool_response": {"card": 4111111111111111},
+            "tool_input": {}, "tool_response": {"card": 4539578763621486},
         })
         assert (code, output) == (0, None)
         [event] = self._decisions(log)

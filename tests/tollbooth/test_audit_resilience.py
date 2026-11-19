@@ -22,7 +22,7 @@ from gatehouse.tollbooth.audit import (
 from gatehouse.tollbooth.hook import run_hook
 from gatehouse.tollbooth.main import cmd_audit_verify
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+AWS_KEY = "AKIAIOSFODNN7REALKEY"
 GARBAGE = "sentinel-garbage {{{ not json"
 
 
@@ -109,7 +109,7 @@ class TestDamagedAuditLog:
         assert cmd_audit_verify(str(log)) == 1
         captured = capsys.readouterr()
         assert "line 3" in captured.err
-        assert "1 corrupt line" in captured.err
+        assert "1 damaged line(s) at line 3" in captured.err
         assert "sentinel-garbage" not in captured.out + captured.err
 
     def test_unrecovered_garbage_still_fails_verify(self, tmp_path):
@@ -212,7 +212,7 @@ class TestAuditDestinationFailures:
         monkeypatch.setattr(AuditLogger, "_write_event", boom)
         out = run("pre", config, pre())
         assert not denied(out)
-        assert "OSError" in out["systemMessage"]
+        assert "could not write its audit log (no space left on device)" in out["systemMessage"]
 
     def test_gateway_pipeline_swallows_audit_failure_only_in_observe(self, caplog):
         from gatehouse.tollbooth.pipeline import Pipeline, ToolCall
@@ -402,7 +402,7 @@ class TestOutputShape:
         out = run("post", config, post("Bash", response))
         updated = self.updated(out)
         assert set(updated) == set(self.BASH)
-        assert "blocked" in updated["stdout"] and updated["stderr"] == ""
+        assert "withheld" in updated["stdout"] and updated["stderr"] == ""
         assert (updated["interrupted"], updated["isImage"]) == (False, False)
         assert AWS_KEY not in json.dumps(out)
 
@@ -411,7 +411,7 @@ class TestOutputShape:
         response = [{"type": "text", "text": f"key {AWS_KEY}"}]
         out = run("post", config, post("mcp__github__get_file", response))
         (block,) = self.updated(out)
-        assert block["type"] == "text" and "blocked" in block["text"]
+        assert block["type"] == "text" and "withheld" in block["text"]
         assert AWS_KEY not in json.dumps(out)
 
     def test_string_response_withhold_stays_a_string(self, tmp_path):
@@ -426,7 +426,7 @@ class TestOutputShape:
             out = run("post", config, post("Mystery", response))
         assert self.updated(out) == {"kind": "text", "file": {"body": "", "lines": 0, "ok": True}}
         context = out["hookSpecificOutput"]["additionalContext"]
-        assert "blocked" in context and "Mystery" in context
+        assert "withheld" in context and "Mystery" in context
         assert "output shape" in caplog.text and "Mystery" in caplog.text
         assert AWS_KEY not in json.dumps(out) + caplog.text
 
@@ -434,7 +434,7 @@ class TestOutputShape:
         # A numeric response carrying a PAN cannot be replaced in shape.
         config, _ = write_config(tmp_path)
         with caplog.at_level(logging.WARNING):
-            out = run("post", config, post("Mystery", 4111111111111111))
+            out = run("post", config, post("Mystery", 4539578763621486))
         assert "updatedToolOutput" not in out["hookSpecificOutput"]
         assert "withheld" in out["hookSpecificOutput"]["additionalContext"]
         assert "output shape" in caplog.text
@@ -445,11 +445,11 @@ class TestOutputShape:
         out = run("post", config, event)
         updated = self.updated(out)
         assert set(updated) == set(self.BASH)
-        assert "failed closed" in updated["stdout"]
+        assert "so it was withheld" in updated["stdout"]
         assert AWS_KEY not in json.dumps(out)
 
     def test_fail_closed_post_without_a_response_warns_in_context(self, tmp_path):
         config, _ = write_config(tmp_path)
         out = run("post", config, "{not json")
         assert "updatedToolOutput" not in out["hookSpecificOutput"]
-        assert "failed closed" in out["hookSpecificOutput"]["additionalContext"]
+        assert "so it was withheld" in out["hookSpecificOutput"]["additionalContext"]

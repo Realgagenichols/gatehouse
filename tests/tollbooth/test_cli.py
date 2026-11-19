@@ -81,7 +81,8 @@ class TestAuthCli:
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
         code = run_cli(monkeypatch, "auth", "status", "-c", str(oauth_config))
         assert code == 0
-        assert "not authenticated" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "not signed in (run `gatehouse gateway auth login remote -c " in out
 
     def test_status_lists_stored_token_without_values(
         self, monkeypatch, capsys, oauth_config, tmp_path
@@ -325,9 +326,9 @@ class TestAuditVerify:
         code = run_cli(monkeypatch, "audit", "verify", "--log", str(log))
         assert code == 0
         out = capsys.readouterr().out
-        assert "OK: 3 event(s)" in out
-        assert "seq=2" in out
-        assert "mode=sha256" in out
+        first, second = out.splitlines()
+        assert first == f"Audit log intact: 3 events ({log})."
+        assert second.startswith("Last event: #2, fingerprint ") and "(not keyed)" in second
 
     def test_tampered_log_exits_one_without_echo(self, monkeypatch, capsys, tmp_path):
         log = self._write_log(tmp_path / "audit.jsonl")
@@ -346,7 +347,7 @@ class TestAuditVerify:
         monkeypatch.setenv("TOLLBOOTH_AUDIT_KEY", "k3y")
         code = run_cli(monkeypatch, "audit", "verify", "--log", str(log))
         assert code == 0
-        assert "mode=hmac-sha256" in capsys.readouterr().out
+        assert "(keyed with GATEHOUSE_AUDIT_KEY)" in capsys.readouterr().out
 
     def test_missing_log_exits_one(self, monkeypatch, capsys, tmp_path):
         monkeypatch.delenv("TOLLBOOTH_AUDIT_KEY", raising=False)
@@ -354,7 +355,7 @@ class TestAuditVerify:
             monkeypatch, "audit", "verify", "--log", str(tmp_path / "absent.jsonl")
         )
         assert code == 1
-        assert "cannot read" in capsys.readouterr().err
+        assert "there is no audit log at " in capsys.readouterr().err
 
 
 class TestImport:
@@ -382,7 +383,7 @@ class TestImport:
         out = tmp_path / "tollbooth.yaml"
         code = run_cli(monkeypatch, "import", str(client), "-o", str(out))
         assert code == 0
-        assert "2 upstream server(s)" in capsys.readouterr().out
+        assert "2 server(s) behind the firewall" in capsys.readouterr().out
 
         config = load_config(out)  # round-trip: generated file validates
         assert set(config.servers) == {"fs", "github"}
@@ -422,7 +423,7 @@ class TestImport:
         out = tmp_path / "out.yaml"
         assert run_cli(monkeypatch, "import", str(client), "-o", str(out)) == 0
         captured = capsys.readouterr()
-        assert "2 upstream server(s)" in captured.out
+        assert "2 server(s) behind the firewall" in captured.out
         assert "skipped" not in captured.err
 
         config = load_config(out)  # generated file round-trips through validate
@@ -445,7 +446,7 @@ class TestImport:
         out = tmp_path / "out.yaml"
         assert run_cli(monkeypatch, "import", str(client), "-o", str(out)) == 0
         captured = capsys.readouterr()
-        assert "1 upstream server(s)" in captured.out
+        assert "1 server(s) behind the firewall" in captured.out
         assert "skipped 'weird'" in captured.err
 
     # S2/R3: malformed input — clear error, no raw exception interpolation
@@ -456,7 +457,7 @@ class TestImport:
         code = run_cli(monkeypatch, "import", str(path), "-o", str(out))
         assert code == 2
         err = capsys.readouterr().err
-        assert "malformed JSON" in err
+        assert "is not valid JSON" in err
         assert "token_here" not in err  # coordinates only, never source content
         assert not out.exists()
 
@@ -472,7 +473,7 @@ class TestImport:
         out.write_text("# precious existing config\n", encoding="utf-8")
         code = run_cli(monkeypatch, "import", str(client), "-o", str(out))
         assert code == 2
-        assert "refusing to overwrite" in capsys.readouterr().err
+        assert "already exists" in capsys.readouterr().err
         assert out.read_text() == "# precious existing config\n"
 
     # Section-4 review C1: malformed SHAPE (valid JSON) must produce a clean
@@ -592,7 +593,7 @@ class TestAuditQueryReplay:
         self._write_log(log)
         code = run_cli(monkeypatch, "audit", "replay", "nope", "--log", str(log))
         assert code == 1
-        assert "no events" in capsys.readouterr().err
+        assert "nothing is recorded for session" in capsys.readouterr().err
 
 
 class TestHookCli:
@@ -706,7 +707,7 @@ class TestValidateMode:
 class TestReportCommand:
     """R18: `gatehouse report` resolves the log, checks integrity, and summarizes."""
 
-    AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+    AWS_KEY = "AKIAIOSFODNN7REALKEY"
 
     @staticmethod
     def _run(monkeypatch, capsys, *argv):
@@ -750,14 +751,16 @@ class TestReportCommand:
         assert code == 0
         assert "would have blocked" in out and "no-pipe-to-shell" in out
         assert "would have redacted" in out and "aws-access-key" in out
-        assert out.rstrip().splitlines()[-1].startswith("To enforce: set `mode: enforce`")
+        last = out.rstrip().splitlines()[-1]
+        assert last == "To start blocking these, run `gatehouse mode enforce`."
         assert self.AWS_KEY not in out
 
     def test_report_via_config_names_that_config(self, monkeypatch, capsys, tmp_path):
         _, config = self._observe_log(tmp_path)
         code, out, _ = self._run(monkeypatch, capsys, "-c", str(config))
         assert code == 0
-        assert str(config.resolve()) in out.rstrip().splitlines()[-1]
+        assert "gatehouse mode enforce" in out.rstrip().splitlines()[-1]
+        assert "Observe mode — these were recorded, not stopped:" in out
 
     def test_default_log_and_digest_matched_hint(self, monkeypatch, capsys, tmp_path):
         # XDG_CONFIG_HOME/tollbooth holds the shared log and the config that
@@ -779,7 +782,7 @@ class TestReportCommand:
         code, out, err = self._run(monkeypatch, capsys)
         assert code == 0, err
         last = out.rstrip().splitlines()[-1]
-        assert str(config) in last and "other.yaml" not in last
+        assert "gatehouse mode enforce" in last and "restart" not in last
 
     def test_tampered_log_reports_broken_and_still_summarizes(
         self, monkeypatch, capsys, tmp_path
@@ -792,7 +795,7 @@ class TestReportCommand:
         log.write_text("\n".join(lines) + "\n", encoding="utf-8")
         code, out, _ = self._run(monkeypatch, capsys, "--log", str(log))
         assert code == 1
-        assert out.splitlines()[0].startswith("⚠ Audit chain BROKEN")
+        assert out.splitlines()[0].startswith("⚠ Audit log ")
         assert "would have redacted" in out
 
     def test_missing_log_exits_two(self, monkeypatch, capsys, tmp_path):
@@ -805,7 +808,7 @@ class TestReportCommand:
         config.write_text("servers: {}\n", encoding="utf-8")
         code, _, err = self._run(monkeypatch, capsys, "-c", str(config))
         assert code == 2
-        assert "no audit.log" in err
+        assert "sets no `audit.log`" in err
 
     def test_json_output_parses(self, monkeypatch, capsys, tmp_path):
         log, _ = self._observe_log(tmp_path)
@@ -853,8 +856,8 @@ class TestReportCommand:
         log.write_text("\n".join(lines) + "\n", encoding="utf-8")
         code, out, _ = self._run(monkeypatch, capsys, "--log", str(log))
         assert code == 1
-        assert out.splitlines()[0].startswith("⚠ Audit chain BROKEN")
-        assert "1 line(s) could not be parsed" in out
+        assert out.splitlines()[0].startswith("⚠ Audit log ")
+        assert "1 line(s) could not be read" in out
         assert "would have redacted" in out
 
     # Opus I3: with --log pointing outside the default dir, don't guess that
@@ -874,7 +877,7 @@ class TestReportCommand:
         _, out, _ = self._run(monkeypatch, capsys, "--log", str(log))
         last = out.rstrip().splitlines()[-1]
         assert "unrelated.yaml" not in last
-        assert "mode: enforce" in last  # generic hint still shown
+        assert "gatehouse mode enforce" in last  # generic hint still shown
 
     # Opus W6: stray non-UTF-8 / non-regular files in the config dir are skipped.
     def test_default_dir_tolerates_junk_files(self, monkeypatch, capsys, tmp_path):

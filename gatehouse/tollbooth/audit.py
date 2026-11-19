@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
+from gatehouse.tollbooth.paths import display_path
+
 # v3 (R16): decision events may carry `observed` — what enforce mode WOULD have
 # done when the gateway ran in observe mode. `decision` still records what
 # actually happened (allow), so the record never disagrees with enforcement.
@@ -42,8 +44,13 @@ def _read_lines(path: Path) -> list[str | None]:
     nothing is translated (a '\r' stays in the line the chain hashes)."""
     try:
         data = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise AuditUnreadable(f"there is no audit log at {display_path(path)}") from exc
     except OSError as exc:
-        raise AuditError(f"cannot read audit log {path}: {exc}") from exc
+        raise AuditUnreadable(
+            f"the audit log {display_path(path)} cannot be read "
+            f"({(exc.strerror or 'unknown error').lower()})"
+        ) from exc
     raw = data.split(b"\n")
     if raw and raw[-1] == b"":
         raw.pop()  # trailing newline, not an empty record
@@ -71,6 +78,11 @@ class AuditError(Exception):
     """Audit trail problem (unreadable/invalid log). Messages carry the path
     and location, never line contents — a log fed back to us is external
     input that may embed payloads (Pattern 11)."""
+
+
+class AuditUnreadable(AuditError):
+    """The log is missing or cannot be opened — which says nothing about
+    whether its contents are intact."""
 
 
 # Bytes read from the END of the log to find the chain head (R18). One window
@@ -145,7 +157,10 @@ def _read_tail(path: Path) -> _Tail | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise AuditError(f"cannot read audit log {path}: {type(exc).__name__}") from exc
+        raise AuditUnreadable(
+            f"the audit log {display_path(path)} cannot be read "
+            f"({(exc.strerror or 'unknown error').lower()})"
+        ) from exc
 
 
 def tail_state(path: str | Path) -> tuple[int, str] | None:
@@ -159,7 +174,8 @@ def tail_state(path: str | Path) -> tuple[int, str] | None:
     if tail.seq is None or tail.line is None or tail.corrupt:
         # Path only — never the line itself (Pattern 11).
         raise AuditError(
-            f"cannot resume audit chain: the last line of {path} is not a valid audit event"
+            f"the last line of {display_path(path)} is not a readable audit event, so "
+            "logging cannot carry on from it"
         )
     return tail.seq, tail.line
 
@@ -195,6 +211,7 @@ def verify_chain(path: str | Path, key: bytes | None = None) -> ChainHead:
     is returned in `ChainHead.recovered`.
     """
     path = Path(path)
+    shown = display_path(path)
     prev = GENESIS
     expected_seq = 0
     lines = _read_lines(path)
@@ -203,9 +220,7 @@ def verify_chain(path: str | Path, key: bytes | None = None) -> ChainHead:
     damaged: list[int] = []  # line numbers of a run not (yet) followed by a recovery
 
     def invalid(lineno: int) -> AuditError:
-        return AuditError(
-            f"audit chain invalid: {path} line {lineno} is not a valid audit event"
-        )
+        return AuditError(f"line {lineno} of {shown} is not a readable audit event")
 
     for lineno, line in enumerate(lines, start=1):
         try:
@@ -224,18 +239,16 @@ def verify_chain(path: str | Path, key: bytes | None = None) -> ChainHead:
             damaged = []
         events += 1
         if not isinstance(seq, int) or isinstance(seq, bool):
-            raise AuditError(
-                f"audit chain invalid: {path} line {lineno} has an invalid sequence number"
-            )
+            raise AuditError(f"line {lineno} of {shown} has no valid position number")
         if seq != expected_seq:
             raise AuditError(
-                f"audit chain broken: {path} line {lineno} — expected seq "
-                f"{expected_seq}, found {seq} (event deleted or reordered?)"
+                f"line {lineno} of {shown} is out of order (an event before it was "
+                "removed or moved)"
             )
         if claimed_prev != prev:
             raise AuditError(
-                f"audit chain broken: {path} line {lineno} — prev hash mismatch "
-                "(an earlier event was modified, deleted, or reordered)"
+                f"line {lineno} of {shown} does not follow from the line before it (an "
+                "earlier event was changed, removed or moved)"
             )
         prev = _line_digest(line, key)
         expected_seq = seq + 1
@@ -272,7 +285,7 @@ def _read_events(path: str | Path) -> list[dict]:
         parsed.append(event)
     if damaged is not None:
         raise AuditError(
-            f"audit log invalid: {path} line {damaged} is not a valid audit event"
+            f"line {damaged} of {display_path(path)} is not a readable audit event"
         )
     return parsed
 
@@ -374,7 +387,9 @@ def replay_session(path: str | Path, session_id: str) -> str:
     when present; a metadata-only session renders as a decision timeline."""
     events = query_events(path, session=session_id)
     if not events:
-        raise AuditError(f"no events for session {session_id!r} in {path}")
+        raise AuditError(
+            f"nothing is recorded for session {session_id!r} in {display_path(path)}"
+        )
     lines = [f"session {session_id} — {len(events)} event(s)"]
     for event in events:
         lines.extend(_render_event(event))
@@ -382,10 +397,11 @@ def replay_session(path: str | Path, session_id: str) -> str:
 
 
 def audit_key_from_env() -> bytes | None:
-    """Chain key from TOLLBOOTH_AUDIT_KEY (env, never a CLI flag). With a key,
-    chain hashes are HMAC-SHA-256 — a rewritten file can't forge a valid chain
+    """Chain key from GATEHOUSE_AUDIT_KEY (env, never a CLI flag); the older
+    TOLLBOOTH_AUDIT_KEY is still read when that is unset. With a key, chain
+    hashes are HMAC-SHA-256 — a rewritten file can't forge a valid chain
     without it. The key itself is never logged or echoed."""
-    raw = os.environ.get("TOLLBOOTH_AUDIT_KEY")
+    raw = os.environ.get("GATEHOUSE_AUDIT_KEY") or os.environ.get("TOLLBOOTH_AUDIT_KEY")
     return raw.encode("utf-8") if raw else None
 
 
@@ -608,6 +624,24 @@ class AuditLogger:
             # the next process to take the lock always sees it.
             then=self._mark_session_started if self._path is not None else None,
         )
+
+    def suite_decision(self, *, stage: str, decision: str, reason_id: str, tool: str) -> None:
+        """What a suite stage outside the firewall decided about a call (suite
+        R54): which stage, its answer, why (an id), and the tool's name only."""
+        self._emit(
+            {
+                "event": "suite-decision",
+                "stage": stage,
+                "decision": decision,
+                "reason_id": reason_id,
+                "tool": tool,
+            }
+        )
+
+    def upstream_failed(self, *, server: str, reason: str) -> None:
+        """A configured server that did not start (suite R48). `reason` is the
+        sanitized, user-facing explanation — never a command line's arguments."""
+        self._emit({"event": "upstream-failed", "server": server, "reason": reason})
 
     @property
     def records_content(self) -> bool:

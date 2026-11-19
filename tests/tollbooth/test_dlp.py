@@ -10,13 +10,13 @@ from gatehouse.tollbooth.dlp import Detection, luhn_check, scan
 from gatehouse.tollbooth.policy import Decision
 
 # Industry-standard test card numbers (Luhn-valid, never real accounts).
-VISA = "4111111111111111"
-VISA_BAD_LUHN = "4111111111111112"
-AMEX = "378282246310005"
-MASTERCARD = "5555555555554444"
-DISCOVER = "6011111111111117"
+VISA = "4539578763621486"
+VISA_BAD_LUHN = "4539578763621487"
+AMEX = "343434343434343"
+MASTERCARD = "5425233430109903"
+DISCOVER = "6011000400000000"
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+AWS_KEY = "AKIAIOSFODNN7REALKEY"
 
 
 def ids(detections: list[Detection]) -> list[str]:
@@ -32,7 +32,7 @@ class TestLuhn:
         assert not luhn_check(VISA_BAD_LUHN)
 
     def test_separators_are_ignored(self):
-        assert luhn_check("4111-1111-1111-1111")
+        assert luhn_check("4539-5787-6362-1486")
 
     def test_length_bounds(self):
         assert not luhn_check("411111111111")  # 12 digits: too short
@@ -53,9 +53,9 @@ class TestPanScenarios:
         assert ids(scan(f"number {pan} on file")) == ["pan"]
 
     def test_span_covers_separated_pan(self):
-        text = "card 4111 1111 1111 1111 expires 11/29"
+        text = "card 4539 5787 6362 1486 expires 11/29"
         (d,) = scan(text)
-        assert text[d.start : d.end] == "4111 1111 1111 1111"
+        assert text[d.start : d.end] == "4539 5787 6362 1486"
 
 
 class TestOverlapSuppression:
@@ -66,7 +66,7 @@ class TestOverlapSuppression:
         assert ids(scan(f"api_key={AWS_KEY}")) == ["aws-access-key"]
 
     def test_non_overlapping_detections_both_reported(self):
-        text = f"key {AWS_KEY} and ssn 123-45-6789"
+        text = f"key {AWS_KEY} and ssn 123-45-6780"
         assert ids(scan(text)) == ["aws-access-key", "ssn"]
 
 
@@ -78,8 +78,8 @@ class TestPatternLibrary:
             (
                 # D5: span covers the VALUE only, not the `key = ` prefix.
                 "aws-secret-key",
-                "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYREALSECKEY",
+                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYREALSECKEY",
             ),
             (
                 "github-token",
@@ -91,7 +91,7 @@ class TestPatternLibrary:
                 "url postgres://admin:hunter22@db.internal:5432/prod end",
                 "postgres://admin:hunter22@db.internal:5432/prod",
             ),
-            ("ssn", "applicant ssn 123-45-6789 verified", "123-45-6789"),
+            ("ssn", "applicant ssn 123-45-6780 verified", "123-45-6780"),
             ("us-phone", "call (415) 555-2671 today", "(415) 555-2671"),
             ("us-phone", "fax: 415-555-2671", "415-555-2671"),
             (
@@ -245,7 +245,7 @@ class TestDlpResultInterceptor:
         assert "[REDACTED:" not in edit.content  # the bare, unsafe marker is gone
 
     def test_multiple_detections_all_redacted(self):
-        edit = self.check(f"key {AWS_KEY}, ssn 123-45-6789, card {VISA}.")
+        edit = self.check(f"key {AWS_KEY}, ssn 123-45-6780, card {VISA}.")
         assert edit.content == (
             "key [REDACTED-IN-TRANSIT:aws-access-key], "
             "ssn [REDACTED-IN-TRANSIT:ssn], "
@@ -265,7 +265,7 @@ class TestDlpResultInterceptor:
     def test_redaction_preserves_yaml_syntax(self):
         import yaml
 
-        secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYREALSECKEY"
         doc = f"aws_access_key_id: {AWS_KEY}\naws_secret_access_key: {secret}\n"
         edit = self.check(doc)
         assert secret not in edit.content and AWS_KEY not in edit.content
@@ -291,7 +291,7 @@ class TestDlpResultInterceptor:
         assert exc_info.value.reason_id == "private-key-pem"
 
     def test_allow_override_leaves_content(self):
-        text = "applicant ssn 123-45-6789"
+        text = "applicant ssn 123-45-6780"
         edit = self.check(text, overrides={"ssn": "allow"})
         assert edit.content == text
         assert edit.reason_ids == ()

@@ -62,6 +62,29 @@ def _representative_error(exc: BaseException) -> BaseException:
     return exc
 
 
+def _plain_error(exc: BaseException) -> str:
+    """Why a server could not be reached, in words — never the exception's own
+    text (it can echo a command line, URL or header) or its class name."""
+    exc = _representative_error(exc)
+    if isinstance(exc, FileNotFoundError):
+        return "command not found"
+    if isinstance(exc, PermissionError):
+        return "permission denied"
+    if isinstance(exc, TimeoutError):
+        return "no response in time"
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in (401, 403):
+        return f"needs sign-in (HTTP {status})"
+    if isinstance(status, int):
+        return f"the server answered HTTP {status}"
+    kind = type(exc).__name__
+    if "Connect" in kind:
+        return "could not connect"
+    if any(word in kind for word in ("Closed", "Broken", "EndOfStream")):
+        return "the connection closed"
+    return "unexpected error"
+
+
 class UpstreamError(Exception):
     """An upstream server failed to start or is unusable; message is user-facing."""
 
@@ -114,16 +137,18 @@ class StdioUpstream:
         except TimeoutError as exc:
             await self.aclose()
             raise UpstreamError(
-                f"upstream {self.name!r} did not finish initializing within "
-                f"{self.init_timeout:.0f}s (command: {self.config.command})"
+                f"server {self.name!r} did not start: no response within "
+                f"{self.init_timeout:.0f}s ({self.config.command})"
             ) from exc
         except Exception as exc:
             await self.aclose()
-            # Exception TYPE only: subprocess errors can echo command lines,
-            # which may carry sensitive args (lessons: input-echo leaks).
+            # The error's TYPE goes to the log, a plain reason to the user —
+            # never its text: subprocess errors can echo command lines, which
+            # may carry sensitive args (lessons: input-echo leaks).
+            log.error("upstream %r failed to start: %s", self.name, type(exc).__name__)
             raise UpstreamError(
-                f"upstream {self.name!r} failed to start "
-                f"(command: {self.config.command}): {type(exc).__name__}"
+                f"server {self.name!r} did not start: {_plain_error(exc)} "
+                f"({self.config.command})"
             ) from exc
         log.info("upstream %r started (command: %s)", self.name, self.config.command)
 
@@ -156,10 +181,9 @@ class StdioUpstream:
 
     def _transport_error(self, op: str, exc: Exception) -> UpstreamError:
         # Raw transport exceptions must never reach the client (str(exc) is
-        # forwarded by the SDK's catch-all): wrap with TYPE only.
-        return UpstreamError(
-            f"upstream {self.name!r} {op} failed ({type(exc).__name__})"
-        )
+        # forwarded by the SDK's catch-all): a plain reason, the TYPE to the log.
+        log.error("upstream %r %s failed: %s", self.name, op, type(exc).__name__)
+        return UpstreamError(f"server {self.name!r} did not answer ({_plain_error(exc)})")
 
     async def aclose(self) -> None:
         self._session = None
@@ -221,8 +245,8 @@ class HttpUpstream:
                 resolved[header] = expand_env_refs(value, os.environ)
             except KeyError as exc:
                 raise UpstreamError(
-                    f"upstream {self.name!r}: header {header!r} references unset "
-                    f"environment variable {exc.args[0]!r}"
+                    f"server {self.name!r} did not start: its {header!r} header needs the "
+                    f"environment variable {exc.args[0]!r}, which is not set"
                 ) from None
         return resolved
 
@@ -248,7 +272,7 @@ class HttpUpstream:
         except TimeoutError as exc:
             await self._shutdown()
             raise UpstreamError(
-                f"upstream {self.name!r} did not finish initializing within "
+                f"server {self.name!r} did not start: no response within "
                 f"{self.init_timeout:.0f}s ({_url_origin(self.config.url)})"
             ) from exc
         except BaseException:
@@ -260,7 +284,7 @@ class HttpUpstream:
             await self._shutdown()
             if isinstance(err, TimeoutError):
                 raise UpstreamError(
-                    f"upstream {self.name!r} did not finish initializing within "
+                    f"server {self.name!r} did not start: no response within "
                     f"{self.init_timeout:.0f}s ({origin})"
                 ) from err
             if isinstance(err, FailClosedReauth):
@@ -269,12 +293,14 @@ class HttpUpstream:
                 # TokenStorageError messages are already sanitized (path/reason,
                 # never contents), so they're safe to surface verbatim.
                 raise UpstreamError(
-                    f"upstream {self.name!r} OAuth store unusable ({origin}): {err}"
+                    f"server {self.name!r} did not start: its saved sign-in cannot be "
+                    f"used ({origin}): {err}"
                 ) from err
             # Origin + exception TYPE only: the raw URL may carry credentials and
             # transport exceptions can echo headers/URLs (Pattern 11).
+            log.error("upstream %r failed to start: %s", self.name, type(err).__name__)
             raise UpstreamError(
-                f"upstream {self.name!r} failed to start ({origin}): {type(err).__name__}"
+                f"server {self.name!r} did not start: {_plain_error(err)} ({origin})"
             ) from err
         log.info("upstream %r started (%s)", self.name, _url_origin(self.config.url))
 
@@ -373,8 +399,8 @@ class HttpUpstream:
             return payload
         if payload is None:  # transport-death sentinel
             raise UpstreamError(
-                f"upstream {self.name!r} {method} failed "
-                f"({_url_origin(self.config.url)}: transport closed)"
+                f"server {self.name!r} did not answer (the connection closed, "
+                f"{_url_origin(self.config.url)})"
             )
         if isinstance(payload, FailClosedReauth):
             # A token valid at startup expired mid-session and couldn't refresh.
@@ -385,8 +411,8 @@ class HttpUpstream:
         """Clean fail-closed error for an OAuth upstream needing re-auth — origin
         only, with the recovery command, never any token detail (N2)."""
         return UpstreamError(
-            f"upstream {self.name!r} requires OAuth authentication "
-            f"({_url_origin(self.config.url)}); run `gatehouse gateway auth login {self.name}`"
+            f"server {self.name!r} needs you to sign in ({_url_origin(self.config.url)}): "
+            f"run `gatehouse gateway auth login {self.name} -c <config>`"
         )
 
     async def list_tools(self) -> list[types.Tool]:
@@ -397,9 +423,10 @@ class HttpUpstream:
 
     def _transport_error(self, op: str, exc: BaseException) -> UpstreamError:
         # Origin + exception TYPE only — never the raw URL or headers.
+        log.error("upstream %r %s failed: %s", self.name, op, type(exc).__name__)
         return UpstreamError(
-            f"upstream {self.name!r} {op} failed "
-            f"({_url_origin(self.config.url)}: {type(exc).__name__})"
+            f"server {self.name!r} did not answer ({_plain_error(exc)}, "
+            f"{_url_origin(self.config.url)})"
         )
 
     async def _shutdown(self) -> None:

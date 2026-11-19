@@ -115,7 +115,7 @@ class TestMessages:
         result = evaluate("shell", "exec", {}, rules, Decision.ALLOW)
         assert result.decision is Decision.REQUIRE_APPROVAL
         assert "shell-needs-approval" in result.message
-        assert "tollbooth.yaml" in result.message  # how to permit
+        assert "set that rule's action to allow in the firewall config" in result.message
 
     def test_approval_message_distinguishable_from_deny(self):
         approval = evaluate(
@@ -124,7 +124,7 @@ class TestMessages:
         deny = evaluate("s", "t", {}, [rule(name="r2", action="deny")], Decision.ALLOW)
         assert "approval" in approval.message.lower()
         assert "approval" not in deny.message.lower()
-        assert "denied" in deny.message.lower()
+        assert "was blocked by rule 'r2'" in deny.message
 
     def test_messages_never_contain_argument_values(self):
         secret = "ghp_supersecret123"
