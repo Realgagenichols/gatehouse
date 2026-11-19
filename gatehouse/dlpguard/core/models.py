@@ -50,6 +50,15 @@ class Finding:
     count: int
     context: str  # Sanitized — line numbers only, no matched content
     human_description: str = ""  # Friendly text shown to users in hook warnings
+    # The rule type that produced it ("regex", "keyword", "metadata",
+    # "structure"). A "keyword" finding is a mention — the word "SSN", not an
+    # SSN; every other kind matched data, a data layout or a file name.
+    kind: str = ""
+
+    @property
+    def is_mention(self) -> bool:
+        """True when the rule saw only words about sensitive data, no data."""
+        return self.kind == "keyword"
 
 
 @dataclass
@@ -85,3 +94,23 @@ class ClassificationResult:
     # True when the time budget ran out before every rule had run. The tier is
     # then a lower bound, not a verdict (Restricted stays Restricted).
     budget_exhausted: bool = False
+
+    @property
+    def value_findings(self) -> list[Finding]:
+        """Top-tier findings that matched data rather than a mention of it."""
+        return [
+            f for f in self.findings
+            if f.tier == self.classification and not f.is_mention
+        ]
+
+    @property
+    def restricted_by_values(self) -> bool:
+        """Restricted because of data actually found, not just words about it.
+
+        Also true when nothing fired at all and the tier is Restricted: that
+        only happens when the policy sets ``default_tier = "RESTRICTED"``, a
+        deliberate "ask about anything unrecognised".
+        """
+        if self.classification != Tier.RESTRICTED:
+            return False
+        return bool(self.value_findings) or not self.findings

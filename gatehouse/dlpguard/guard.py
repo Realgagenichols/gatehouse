@@ -1,15 +1,22 @@
 """Read guard — the suite-facing entry point of dlpguard.
 
 The suite dispatcher (``gatehouse hook pre``) calls :func:`evaluate_read` for a
-file the agent is about to read and turns the verdict into a hook decision
-(Restricted -> ask the user; ``unknown`` -> allow and log).
+file the agent is about to read and turns the verdict into a hook decision:
+ask the user when ``restricted_by_values`` is true, otherwise let the read go.
+
+Two things keep it from asking about ordinary work:
+
+* a file that only *mentions* sensitive data (the words "SSN", "password") is
+  still tier ``restricted`` but has ``restricted_by_values`` false;
+* a file on the policy's ``[read_guard] allow`` list comes back ``allowed``
+  without being classified at all (tier ``unknown``).
 
 ``evaluate_read`` is a pure question about the file as it is right now:
 
 * no session or override state — asking twice gives the same answer;
 * no cache — the tier comes from the file's current content and name;
 * no writes to the user's files (no xattr tags, no markers in the temp dir);
-  the only thing written is dlpguard's own log under ``~/.config/gatehouse/``;
+  the only thing written is the read guard's own log under ``~/.config/gatehouse/``;
 * no exceptions — any failure becomes tier ``unknown`` with a reason.
 
 Neither the verdict nor the log ever contains matched values, only rule
@@ -25,7 +32,8 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from gatehouse.dlpguard.core.config import config_dir, load_policy
+from gatehouse.dlpguard.core.allow import match_allow
+from gatehouse.dlpguard.core.config import config_dir, env_setting, load_policy
 from gatehouse.dlpguard.core.engine import ClassificationEngine
 from gatehouse.dlpguard.core.models import ClassificationResult, Tier
 
@@ -40,7 +48,9 @@ TIERS: tuple[str, ...] = ("restricted", "confidential", "internal", "public", UN
 DEFAULT_BUDGET_SECONDS = 5.0
 BUDGET_ENV_VAR = "GATEHOUSE_DLP_BUDGET_SECONDS"
 LOG_ENV_VAR = "GATEHOUSE_DLP_LOG"
-LOG_NAME = "dlpguard.log"
+LOG_NAME = "read-guard.log"
+
+ALLOW_RULE = "allow_list"
 
 _MAX_SUMMARY_KINDS = 6
 _PACKAGE_LOGGER = "gatehouse.dlpguard"
@@ -61,30 +71,43 @@ class Reason:
 class ReadVerdict:
     """Answer to "how sensitive is this file?".
 
-    ``tier`` is one of :data:`TIERS`. ``summary`` is a short sentence naming the
+    ``tier`` is one of :data:`TIERS`. ``summary`` is a short phrase naming the
     kinds of data that decided the tier. ``reasons`` lists every rule that fired.
+
+    ``restricted_by_values`` is the "should the user be asked" bit: the tier is
+    ``restricted`` *and* at least one Restricted rule matched data, a data
+    layout or a file name — not just words about sensitive data. When it is
+    true, ``summary`` names only what was found, never what was merely mentioned.
+
+    ``allowed`` is true when the file is on the policy's allow list. Such a
+    file is not classified: ``tier`` is ``unknown``, ``restricted_by_values``
+    is false, ``allowed_by`` is the pattern that matched (as written in the
+    policy) and ``summary`` / ``reasons`` name it too.
     """
 
     tier: str
     summary: str
     reasons: tuple[Reason, ...] = ()
+    restricted_by_values: bool = False
+    allowed: bool = False
+    allowed_by: str = ""  # the allow pattern that matched, as written in the policy
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 def log_path() -> Path:
-    """Where the read guard logs: ``$GATEHOUSE_DLP_LOG`` or ``~/.config/gatehouse/dlpguard.log``."""
+    """The read guard's log: ``$GATEHOUSE_DLP_LOG``, else ``~/.config/gatehouse/read-guard.log``."""
     override = os.environ.get(LOG_ENV_VAR)
     return Path(override).expanduser() if override else config_dir() / LOG_NAME
 
 
 def _configure_logging() -> None:
-    """Point the dlpguard loggers at the log file (idempotent; follows env changes)."""
+    """Point the read guard's loggers at the log file (idempotent; follows env changes)."""
     global _log_handler
     path = log_path()
     package_logger = logging.getLogger(_PACKAGE_LOGGER)
-    level_name = os.environ.get("DLPGUARD_LOG_LEVEL", "INFO").upper()
+    level_name = (env_setting("LOG_LEVEL") or "INFO").upper()
     package_logger.setLevel(getattr(logging, level_name, logging.INFO))
 
     if _log_handler is not None:
@@ -127,12 +150,18 @@ def _unknown(rule: str, description: str) -> ReadVerdict:
 
 def _summarise(result: ClassificationResult) -> str:
     """Name the kinds of data that decided the tier, with counts — never values."""
+    # What was found, when anything was; a mention only speaks for the tier
+    # when nothing else does.
+    deciding = result.value_findings or [
+        f for f in result.findings if f.tier == result.classification
+    ]
     counts: dict[str, int] = {}
-    for finding in result.findings:
-        if finding.tier == result.classification:
-            kind = finding.human_description or finding.description
-            counts[kind] = counts.get(kind, 0) + finding.count
+    for finding in deciding:
+        kind = finding.human_description or finding.description
+        counts[kind] = counts.get(kind, 0) + finding.count
     if not counts:
+        if result.classification == Tier.RESTRICTED:
+            return "nothing recognised; your policy treats such files as restricted"
         return "no sensitive data indicators found"
     parts = [f"{count}× {kind}" for kind, count in counts.items()]
     if len(parts) > _MAX_SUMMARY_KINDS:
@@ -146,7 +175,21 @@ def _evaluate(path, budget_seconds: float | None) -> ReadVerdict:
     if not isinstance(file_path, str) or not os.path.isfile(file_path):
         return _unknown("not_a_file", "path is not an existing regular file")
 
-    engine = ClassificationEngine(policy=load_policy())
+    policy = load_policy()
+    pattern = match_allow(file_path, policy.read_allow)
+    if pattern is not None:
+        return ReadVerdict(
+            tier=UNKNOWN,
+            summary=f"on your allow list ({pattern})",
+            reasons=(Reason(
+                rule=ALLOW_RULE, description=f"matches the allow pattern {pattern}",
+                count=1, tier=UNKNOWN,
+            ),),
+            allowed=True,
+            allowed_by=pattern,
+        )
+
+    engine = ClassificationEngine(policy=policy)
     result = engine.classify_file(file_path, budget_seconds=_budget(budget_seconds))
 
     reasons = [
@@ -170,6 +213,7 @@ def _evaluate(path, budget_seconds: float | None) -> ReadVerdict:
         tier=result.classification.name.lower(),
         summary=_summarise(result),
         reasons=tuple(reasons),
+        restricted_by_values=result.restricted_by_values,
     )
 
 
@@ -192,12 +236,17 @@ def evaluate_read(path, *, budget_seconds: float | None = None) -> ReadVerdict:
     with contextlib.suppress(Exception):
         # A read of a path that is not a file is routine; a failed or cut-short
         # classification is what someone reading the log needs to notice.
-        failed = verdict.tier == UNKNOWN and verdict.reasons[0].rule != "not_a_file"
+        failed = (
+            verdict.tier == UNKNOWN
+            and verdict.reasons[0].rule not in ("not_a_file", ALLOW_RULE)
+        )
         log = logger.warning if failed else logger.info
         log(
-            "read path=%r tier=%s reasons=%s ms=%d",
+            "read path=%r tier=%s by_values=%s allowed=%s reasons=%s ms=%d",
             path,
             verdict.tier,
+            "yes" if verdict.restricted_by_values else "no",
+            verdict.allowed_by or "-",
             ",".join(f"{r.rule}={r.count}" for r in verdict.reasons) or "-",
             (time.monotonic() - started) * 1000,
         )

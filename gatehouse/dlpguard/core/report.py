@@ -1,27 +1,33 @@
-"""CLI report formatting for classification results.
+"""What ``gatehouse classify`` prints.
 
-The report is now policy-driven: tier display labels and per-tier handling
-requirements come from the :class:`~dlpguard.core.config.Policy` passed to
-:func:`print_report`. Callers without a policy still get the built-in
-defaults via :func:`load_policy`.
+The report says what gatehouse does with a file — whether the read guard asks
+before an agent reads it — and why, in the words the read guard itself uses.
+Rule ids, policy tiers and extraction details are internals: they appear only
+with ``details=True`` (``--details``).
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import os
 
+from gatehouse.dlpguard.core.allow import match_allow
 from gatehouse.dlpguard.core.config import Policy, load_policy
-from gatehouse.dlpguard.core.models import ClassificationResult, Tier
+from gatehouse.dlpguard.core.models import ClassificationResult, Finding, Tier
 
-# ANSI color codes
-COLORS = {
-    Tier.RESTRICTED: "\033[91m",    # Red
-    Tier.CONFIDENTIAL: "\033[93m",  # Yellow
-    Tier.INTERNAL: "\033[94m",      # Blue
-    Tier.PUBLIC: "\033[92m",        # Green
-}
+ASKS = "The read guard asks you before an agent reads this file."
+MENTIONS_ONLY = "Mentions sensitive data but contains none — the read guard does not ask."
+NOTHING_FOUND = "No sensitive data found."
+DEFAULT_RESTRICTED = (
+    "Nothing recognised, and your policy treats such files as restricted"
+    " — the read guard asks."
+)
+
+RED = "\033[91m"
+GREEN = "\033[92m"
 BOLD = "\033[1m"
 RESET = "\033[0m"
 DIM = "\033[2m"
+
+_BOX_WIDTH = 50
 
 
 def format_size(size_bytes: int) -> str:
@@ -33,125 +39,126 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes:.1f} TB"
 
 
-def _get_colors(use_color: bool):
-    """Return color strings (real or empty) based on use_color flag."""
-    if use_color:
-        return COLORS, BOLD, RESET, DIM
-    empty = {tier: "" for tier in Tier}
-    return empty, "", "", ""
+def display_path(path: str) -> str:
+    """``~/…`` for paths under the home directory, unchanged otherwise."""
+    home = os.path.expanduser("~")
+    if home not in ("", "~", "/") and (path == home or path.startswith(home + os.sep)):
+        return "~" + path[len(home):]
+    return path
 
+
+def _finding_line(finding: Finding) -> str:
+    line = f"{finding.count}× {finding.human_description or finding.description}"
+    if finding.context.startswith("Lines: "):
+        lines = finding.context[len("Lines: "):]
+        line += f" — {'lines' if ',' in lines else 'line'} {lines}"
+    return line
 
 
 def print_report(
     results: list[ClassificationResult],
     use_color: bool = True,
     policy: Policy | None = None,
+    details: bool = False,
 ):
-    """Print the full classification report to stdout.
+    """Print one block per file, and a one-line count when there are several.
 
-    ``policy`` drives tier labels and handling-requirement text. When omitted,
-    :func:`load_policy` is called so defaults still apply.
+    ``policy`` supplies tier labels, the allow list and any handling notes the
+    user wrote. When omitted, :func:`load_policy` is called.
     """
     if policy is None:
         policy = load_policy()
 
-    timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-    print()
-    print(f"{'=' * 66}")
-    print("  DATA CLASSIFICATION REPORT")
-    print(f"  Generated: {timestamp}")
-    print(f"{'=' * 66}")
-
-    colors, bold, reset, dim = _get_colors(use_color)
-
+    asked = 0
     for result in results:
-        _print_file_result(result, colors, bold, reset, dim, policy)
+        asked += _print_file_result(result, use_color, policy, details)
 
     if len(results) > 1:
-        _print_summary(results, colors, bold, reset, policy)
-
-    print()
-
-
-def _print_file_result(result: ClassificationResult, colors, b, r, d, policy: Policy):
-    """Print classification result for a single file."""
-    c = colors.get(result.classification, "")
-
-    print()
-    print(f"  File: {result.file_path}")
-    print(f"  Size: {format_size(result.file_size)}")
-    print(f"  Type: {result.file_type}")
-    if result.extraction_method:
-        print(f"  Extraction: {result.extraction_method}")
-
-    # Classification box
-    tier_label = result.classification.label_for(policy)
-    print()
-    box_content = f"  CLASSIFICATION: {tier_label.upper()}"
-    box_width = max(len(box_content) + 4, 50)
-    print(f"  {c}+{'-' * box_width}+{r}")
-    padding = ' ' * (box_width - len(box_content) - 2)
-    print(f"  {c}|{b}  CLASSIFICATION: {tier_label.upper()}{r}{c}{padding}|{r}")
-    print(f"  {c}+{'-' * box_width}+{r}")
-
-    # Findings
-    if result.findings:
         print()
-        print(f"  Findings ({len(result.findings)}):")
-        for finding in sorted(result.findings, key=lambda f: f.tier, reverse=True):
-            fc = colors.get(finding.tier, "")
-            tier_tag = f"[{finding.tier.label_for(policy).upper()}]"
-            detail = f"{finding.description} ({finding.count} occurrences)"
-            print(f"    {fc}{tier_tag:<30}{r} {finding.rule_name:<25} {d}{detail}{r}")
-            print(f"    {'':30} {'':25} {d}{finding.context}{r}")
+        print(
+            f"  {len(results)} files: the read guard asks before {asked},"
+            f" not before {len(results) - asked}.",
+        )
+    print()
+
+
+def _print_file_result(
+    result: ClassificationResult, use_color: bool, policy: Policy, details: bool,
+) -> bool:
+    """Print one file's block. Returns True when the read guard would ask about it."""
+    b, r, d = (BOLD, RESET, DIM) if use_color else ("", "", "")
+    restricted = [f for f in result.findings if f.tier == Tier.RESTRICTED]
+    found = [f for f in restricted if not f.is_mention]
+    mentioned = [f for f in restricted if f.is_mention]
+    allowed_by = match_allow(result.file_path, policy.read_allow)
+
+    asks = result.restricted_by_values
+    if asks:
+        headline, colour = Tier.RESTRICTED.label_for(policy).upper(), RED
+        sentence = ASKS if found else DEFAULT_RESTRICTED
+    elif mentioned:
+        headline, sentence, colour = "MENTIONS ONLY", MENTIONS_ONLY, GREEN
     else:
-        print()
-        print(f"  {d}No specific findings — classified at default tier{r}")
+        headline, sentence, colour = "NOTHING SENSITIVE", NOTHING_FOUND, GREEN
+    if asks and allowed_by is not None:
+        sentence = f"On your allow list ({allowed_by}) — the read guard does not ask."
+    c = colour if use_color else ""
 
-    # Errors
+    print()
+    print(f"  {display_path(result.file_path)}  {d}({format_size(result.file_size)}){r}")
+    # Padding is computed on the plain text; colour codes go around it.
+    inner = f"  {headline}".ljust(max(_BOX_WIDTH, len(headline) + 4))
+    edge = f"+{'-' * len(inner)}+"
+    print(f"  {c}{edge}{r}")
+    print(f"  {c}|{b}{inner}{r}{c}|{r}")
+    print(f"  {c}{edge}{r}")
+    print(f"  {sentence}")
+
+    if found:
+        print()
+        print("  Found:")
+        for finding in found:
+            print(f"    {_finding_line(finding)}")
+    if mentioned:
+        print()
+        print("  Mentioned, not found:")
+        for finding in mentioned:
+            print(f"    {_finding_line(finding)}")
+
     if result.errors:
         print()
-        print("  Errors:")
+        print("  Could not read all of this file:")
         for error in result.errors:
             print(f"    - {error}")
 
-    # Handling requirements (from policy)
-    requirements = policy.handling_requirements.get(result.classification.name, [])
-    if requirements:
+    # Handling notes the user wrote into their policy (none by default). They
+    # are about Restricted *data*, so a file that only mentions it gets none.
+    notes_tier = result.classification
+    if notes_tier == Tier.RESTRICTED and not asks:
+        notes_tier = None
+    notes = policy.handling_requirements.get(notes_tier.name, []) if notes_tier else []
+    if notes:
         print()
-        print(f"  {b}Handling Requirements ({result.classification.label_for(policy)}){r}:")
-        for req in requirements:
-            print(f"    * {req}")
+        print("  From your policy:")
+        for note in notes:
+            print(f"    * {note}")
 
+    if details:
+        _print_details(result, policy, d, r)
+
+    return asks and allowed_by is None
+
+
+def _print_details(result: ClassificationResult, policy: Policy, d: str, r: str) -> None:
+    """The internals: policy tier, file type, extraction, every rule that fired."""
     print()
-    print(f"  {'-' * 66}")
-
-
-def _print_summary(results: list[ClassificationResult], colors, b, r, policy: Policy):
-    """Print summary table for multiple files."""
-    tier_counts = {}
-    for result in results:
-        tier = result.classification
-        tier_counts[tier] = tier_counts.get(tier, 0) + 1
-
-    print()
-    print(f"  {b}SUMMARY{r}")
-    print(f"  {'=' * 50}")
-
-    max_count = max(tier_counts.values()) if tier_counts else 1
-    for tier in sorted(tier_counts.keys(), reverse=True):
-        count = tier_counts[tier]
-        c = colors.get(tier, "")
-        bar_len = max(1, int((count / max_count) * 20))
-        bar = "#" * bar_len
-        files_word = "file" if count == 1 else "files"
-        print(f"    {c}{tier.label_for(policy):<30}{r} {bar:<20} {count} {files_word}")
-
-    error_count = sum(1 for r in results if r.errors)
-    if error_count:
-        print(f"\n  {error_count} file(s) had extraction errors")
-
-    print(f"  {'=' * 50}")
-
-
+    print(f"  {d}Details{r}")
+    print(f"    Policy tier: {result.classification.label_for(policy)}")
+    print(f"    Type: {result.file_type}")
+    if result.extraction_method:
+        print(f"    Read as: {result.extraction_method}")
+    for finding in sorted(result.findings, key=lambda f: f.tier, reverse=True):
+        print(
+            f"    {finding.rule_name} [{finding.tier.label_for(policy)}, {finding.kind}]"
+            f" ×{finding.count} — {finding.context}",
+        )

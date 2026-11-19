@@ -254,7 +254,7 @@ class TestNeverRaises:
     def test_unwritable_log_location_does_not_break_the_verdict(self, secret_file, monkeypatch):
         blocker = secret_file.parent.parent / "blocker"
         blocker.write_text("a file where the log directory should be")
-        monkeypatch.setenv("GATEHOUSE_DLP_LOG", str(blocker / "sub" / "dlpguard.log"))
+        monkeypatch.setenv("GATEHOUSE_DLP_LOG", str(blocker / "sub" / "read-guard.log"))
         assert evaluate_read(str(secret_file)).tier == "restricted"
 
 
@@ -266,7 +266,7 @@ class TestLogAndPolicyLocation:
     def test_log_defaults_under_config_gatehouse(self, secret_file, isolated_home):
         evaluate_read(str(secret_file))
 
-        log = isolated_home / ".config" / "gatehouse" / "dlpguard.log"
+        log = isolated_home / ".config" / "gatehouse" / "read-guard.log"
         text = log.read_text()
         assert "tier=restricted" in text
         assert "SSN_DASHED=9" in text
@@ -291,7 +291,7 @@ class TestLogAndPolicyLocation:
         monkeypatch.setenv("GATEHOUSE_DLP_LOG", str(tmp_path / "elsewhere.log"))
         evaluate_read(str(secret_file))
         assert "tier=restricted" in (tmp_path / "elsewhere.log").read_text()
-        assert not (isolated_home / ".config" / "gatehouse" / "dlpguard.log").exists()
+        assert not (isolated_home / ".config" / "gatehouse" / "read-guard.log").exists()
 
     def _policy(self, path: Path, label: str) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -397,7 +397,7 @@ class TestBarePythonDegradation:
         assert [v["tier"] for v in (pdf_v, docx_v, xlsx_v)] == ["confidential"] * 3
         # Without PyYAML the structure rule is skipped; the regex rule still catches it.
         assert {r["rule"] for r in yml_v["reasons"]} == {"PASSWORD_ASSIGNMENT"}
-        assert (isolated_home / ".config" / "gatehouse" / "dlpguard.log").exists()
+        assert (isolated_home / ".config" / "gatehouse" / "read-guard.log").exists()
 
     def test_blocking_really_removes_the_library(self, tmp_path, isolated_home):
         """Control: with PyYAML importable the same file also trips the YAML rule."""

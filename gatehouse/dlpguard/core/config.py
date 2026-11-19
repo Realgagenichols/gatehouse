@@ -2,8 +2,9 @@
 
 The :class:`Policy` dataclass is the single source of truth for everything that
 used to be hard-coded or read from environment variables: tier display labels,
-per-tier handling messages, the default tier when nothing matches, which rule
-packs are enabled, and any extra rule directories to load.
+per-tier handling notes, the default tier when nothing matches, which rule
+packs are enabled, any extra rule directories to load, and the read guard's
+allow list.
 
 Policies are loaded from a TOML file. The discovery order is:
 
@@ -40,34 +41,11 @@ DEFAULT_TIER_LABELS: dict[str, str] = {
     "PUBLIC": "Public",
 }
 
-# Default handling requirements per tier. Moved here from
-# ``dlpguard.core.report`` so reports are policy-driven. Text is intentionally
-# generic — organisations SHOULD override these via policy.toml to match their
-# own data classification policy.
+# Handling notes per tier, printed by ``gatehouse classify`` under "From your
+# policy". Empty by default: gatehouse says what *it* does with a file, and
+# leaves organisational handling rules to whoever writes them into the policy.
 DEFAULT_HANDLING_REQUIREMENTS: dict[str, list[str]] = {
-    "RESTRICTED": [
-        "Must NOT be input into any AI tool under any circumstances",
-        "All available data protection controls required",
-        "Access severely limited — clear business need required",
-        "Encrypt at rest and in transit",
-        "Follow your organization's data classification policy"
-        " (e.g., GLBA/PCI/HIPAA requirements as applicable)",
-    ],
-    "CONFIDENTIAL": [
-        "May only be input into approved AI tools within an approved tenant",
-        "Must NOT be input into AI features within unapproved third-party vendor platforms",
-        "Access restricted to a limited set of employees based on role,"
-        " seniority, or business need",
-    ],
-    "INTERNAL": [
-        "May be input into approved AI tools and approved third-party vendor platforms",
-        "Must NOT be input into unapproved applications or vendors",
-        "Intended to stay private to your organization",
-    ],
-    "PUBLIC": [
-        "May be disclosed to any entity or person within or outside the organization",
-        "Integrity must be maintained — vet content before publishing",
-    ],
+    name: [] for name in DEFAULT_TIER_LABELS
 }
 
 # Default rule packs enabled when no config is supplied. Mirrors
@@ -97,9 +75,18 @@ class Policy:
         default_factory=lambda: set(DEFAULT_ENABLED_PACKS),
     )
     extra_rule_dirs: list[Path] = field(default_factory=list)
+    # ``[read_guard] allow`` — globs for files the read guard never asks about
+    # (matching rule: :mod:`gatehouse.dlpguard.core.allow`).
+    read_allow: list[str] = field(default_factory=list)
 
 
 CONFIG_ENV_VARS: tuple[str, ...] = ("GATEHOUSE_DLP_CONFIG", "DLPGUARD_CONFIG")
+ENV_PREFIXES: tuple[str, ...] = ("GATEHOUSE_DLP_", "DLPGUARD_")
+
+
+def env_setting(name: str) -> str | None:
+    """``$GATEHOUSE_DLP_<name>``, else the pre-suite ``$DLPGUARD_<name>``, else ``None``."""
+    return next((os.environ[p + name] for p in ENV_PREFIXES if os.environ.get(p + name)), None)
 DEFAULT_POLICY_NAMES: tuple[str, ...] = ("dlp-policy.toml", "policy.toml")
 
 
@@ -242,5 +229,16 @@ def _build_policy_from_dict(data: dict) -> Policy:
                     "Unknown default_tier: %s — keeping %s",
                     dt, policy.default_tier.name,
                 )
+
+    # [read_guard] table — files the read guard never asks about.
+    read_guard = data.get("read_guard", {})
+    allow = read_guard.get("allow", []) if isinstance(read_guard, dict) else None
+    if isinstance(allow, list) and all(isinstance(p, str) for p in allow):
+        policy.read_allow = [p for p in allow if p.strip()]
+    else:
+        logger.warning(
+            "Ignoring [read_guard] allow: expected a list of glob strings, "
+            'e.g. allow = ["tests/**", "*.md"]',
+        )
 
     return policy

@@ -8,6 +8,66 @@
 > and a Restricted read now *asks* you instead of block-then-allow. Its policy lives at
 > `~/.config/gatehouse/dlp-policy.toml`. Sections below that describe the plugin, xattrs or overrides are historical.
 
+## The read guard today
+
+**When it asks.** Only when a file is Restricted *because of something found in it*: data (an SSN, a
+card number, a key), a data layout (a CSV column named `ssn`), or a secrets file name (`.env`). A file
+that only *mentions* sensitive data — the words "SSN" or "password" in a README — keeps its Restricted
+tier but does not ask. (A policy with `default_tier = "RESTRICTED"` still asks about files no rule
+recognises; that setting is a deliberate "ask about anything unknown".)
+
+**Allow list.** Files you trust — fixtures with fake SSNs, docs with sample credentials — go in
+`~/.config/gatehouse/dlp-policy.toml`; they are not scanned and never ask:
+
+```toml
+[read_guard]
+allow = ["~/code/shop/tests/**", "fixtures/", "*.md"]
+```
+
+| Pattern | Compared with | Example |
+|---|---|---|
+| starts with `/` or `~` | the file's whole path | `~/code/shop/tests/**` |
+| anything else | the end of the path, on whole names | `*.md` = any file named `….md`; `tests/**` = anything under a folder named `tests`, anywhere |
+
+`*` and `?` stay inside one file or folder name, `**` crosses folders (`tests/**/*.csv` also matches
+`tests/x.csv`), `[a-z]` / `[!a-z]` is a character set, a trailing `/` means everything in the folder.
+Matching is case-sensitive and uses the file's real path: `~/code/shop/**` works when `~/code` is a
+symlink, but a symlink *inside* an allowed folder that points elsewhere is judged by where it points
+and is not allowed. The first matching pattern wins and is written to the log.
+
+**`gatehouse classify <file>…`** prints what the read guard makes of each file:
+
+| Headline | Meaning |
+|---|---|
+| `RESTRICTED` | "The read guard asks you before an agent reads this file." (or "On your allow list (…) — the read guard does not ask.") |
+| `MENTIONS ONLY` | "Mentions sensitive data but contains none — the read guard does not ask." |
+| `NOTHING SENSITIVE` | "No sensitive data found." |
+
+`--details` adds rule ids, the policy tier and how the file was read. `--check` prints one JSON line per
+file (`tier`, `tier_value`, `restricted_by_values`, `findings_count`) and exits **1** when any file is
+restricted because of data found in it — or when none of the paths could be read — and **0** otherwise;
+mention-only files exit 0 and the allow list is not applied (`--check` reports what is in the file).
+`[tiers.handling.<TIER>] warnings` in the policy are your own notes; there are none by default.
+
+**For the suite layer.** `evaluate_read(path, *, budget_seconds=None) -> ReadVerdict`, never raises:
+
+| Field | |
+|---|---|
+| `tier: str` | `restricted` / `confidential` / `internal` / `public` / `unknown` — unchanged by the rules above |
+| `summary: str` | counts and kinds, never values; only what was *found* when `restricted_by_values` |
+| `reasons: tuple[Reason, ...]` | every rule that fired (`rule`, `description`, `count`, `tier`) |
+| `restricted_by_values: bool` | ask the user |
+| `allowed: bool`, `allowed_by: str` | on the allow list (pattern as written); the file was **not** classified, so `tier` is `unknown` |
+
+**Names.** Log: `~/.config/gatehouse/read-guard.log` (`$GATEHOUSE_DLP_LOG` moves it). Environment:
+`GATEHOUSE_DLP_CONFIG`, `GATEHOUSE_DLP_LOG_LEVEL`, `GATEHOUSE_DLP_MAX_FILE_SIZE`,
+`GATEHOUSE_DLP_SAMPLE_SIZE`, `GATEHOUSE_DLP_LOG_FILE` (classify only), `GATEHOUSE_DLP_BUDGET_SECONDS`;
+the older `DLPGUARD_*` spellings of the first five are still read when the new name is unset.
+
+---
+
+*Everything below is the original standalone README.*
+
 <div align="center">
 
 # 🛡️ claude-dlp-guard

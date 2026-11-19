@@ -58,7 +58,9 @@ def is_placeholder(value: str, key: str | None = None) -> bool:
     filler (``xxxxxxxx``, ``********``), stock words (``changeme``, ``example``)
     and the key repeated as its own value (``password=password``).
     """
-    v = value.strip().strip("'\"").rstrip(",;)").strip().lower()
+    # Backticks: a value quoted in Markdown (`password=password`,) keeps its
+    # closing tick, which would make every documented placeholder a secret.
+    v = value.strip().strip("'\"`").rstrip(",;)`").strip().lower()
     if not v:
         return True
     if key and v == key.strip().lower():
