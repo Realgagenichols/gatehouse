@@ -6,11 +6,18 @@ definition. Writer and reader share ONE framing rule — split on explicit ``"\n
 treats as a line break but ``"\n".join`` does not) round-trips correctly instead of
 silently corrupting the baseline (cross-cutting Pattern 13). Refs are C0-escaped on write so
 a name with a raw newline can never forge an extra lock line.
+
+The first entry is ``<sha256>  serverInfo`` — the hash of the server's identity and its
+``instructions`` (R11). `instructions` is injected into the model's context exactly like a
+tool description, so a lock that hashed definitions only let a server rewrite it after
+vetting with `verify` still reporting OK. Every definition ref is ``<kind>:<name>``, so the
+bare ``serverInfo`` ref cannot collide with one.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +29,8 @@ LOCK_VERSION = 1
 _HEADER = f"frisk-lock v{LOCK_VERSION}"
 _HASH_LEN = 64  # sha256 hex
 _SEP = "  "
+# No colon: every definition ref is `<kind>:<name>`, so this cannot be forged by a tool name.
+SERVER_INFO_REF = "serverInfo"
 
 
 class LockError(Exception):
@@ -33,6 +42,25 @@ def hash_item(item: Item) -> str:
     return hashlib.sha256(item.raw_bytes).hexdigest()
 
 
+def hash_server_info(server_info: dict) -> str:
+    """SHA-256 of the canonical serverInfo (name, version, instructions) — R11.
+
+    Canonical = sorted keys, ASCII-escaped, no whitespace, so the digest depends on content
+    and not on the order the SDK happened to produce the fields in. Only the digest is
+    stored: `instructions` is attacker-controlled text and has no place on disk (S3).
+    """
+    canonical = json.dumps(server_info, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _entries(inventory: Inventory) -> list[tuple[str, str]]:
+    """The ``(hash, escaped_ref)`` pairs a lock holds for an inventory — the ONE definition
+    of what is locked, shared by the writer and the diff (Pattern 13)."""
+    entries = [(hash_server_info(inventory.server_info), SERVER_INFO_REF)]
+    entries += [(hash_item(item), _lock_key(item.ref)) for item in inventory.items]
+    return entries
+
+
 def _lock_key(ref: str) -> str:
     # C0-escaped so a ref can never contain a raw newline that would forge a lock line.
     return c0_escape(ref)
@@ -40,8 +68,7 @@ def _lock_key(ref: str) -> str:
 
 def build_lock_text(inventory: Inventory) -> str:
     lines = [_HEADER]
-    for item in inventory.items:
-        lines.append(f"{hash_item(item)}{_SEP}{_lock_key(item.ref)}")
+    lines += [f"{digest}{_SEP}{ref}" for digest, ref in _entries(inventory)]
     return "\n".join(lines) + "\n"
 
 
@@ -79,6 +106,10 @@ class LockDiff:
     added: list[str]
     removed: list[str]
     mutated: list[str]
+    # True when the lockfile predates serverInfo hashing (no `serverInfo` entry). Tolerated,
+    # not drift — see diff_lock — but stated in the rendered report, because "OK" would
+    # otherwise claim coverage of server instructions that this lock never had.
+    server_info_unlocked: bool = False
 
     @property
     def changed(self) -> bool:
@@ -91,8 +122,17 @@ def diff_lock(locked: list[tuple[str, str]], inventory: Inventory) -> LockDiff:
     Multiset semantics, per ref: a name may legitimately carry more than one definition, and
     comparing sets would let a poisoned twin hide behind its benign namesake. For each ref we
     compare how MANY definitions it has and WHICH hashes they carry.
+
+    A lockfile written before R11 has no `serverInfo` entry. That is TOLERATED rather than
+    reported as drift: nothing about the server changed, and failing every existing CI
+    verify on upgrade teaches people to regenerate locks without looking. The live
+    serverInfo is left out of the comparison and the diff is flagged so the report says the
+    instructions are not covered until the lock is rewritten.
     """
-    live = [(hash_item(item), _lock_key(item.ref)) for item in inventory.items]
+    live = _entries(inventory)
+    server_info_unlocked = all(ref != SERVER_INFO_REF for _, ref in locked)
+    if server_info_unlocked:
+        live = [(digest, ref) for digest, ref in live if ref != SERVER_INFO_REF]
     locked_counts = Counter(ref for _, ref in locked)
     live_counts = Counter(ref for _, ref in live)
 
@@ -113,15 +153,26 @@ def diff_lock(locked: list[tuple[str, str]], inventory: Inventory) -> LockDiff:
         for ref in set(locked_counts) & set(live_counts)
         if locked_hashes[ref] != live_hashes[ref]
     }
-    return LockDiff(added=sorted(added), removed=sorted(removed), mutated=sorted(mutated))
+    return LockDiff(
+        added=sorted(added),
+        removed=sorted(removed),
+        mutated=sorted(mutated),
+        server_info_unlocked=server_info_unlocked,
+    )
 
 
 def render_diff(diff: LockDiff) -> str:
     """Render a verify diff. Refs are already C0-escaped from the lock key (R15)."""
     if not diff.changed:
-        return "verify: OK — no changes since the lockfile.\n"
-    lines = ["verify: DRIFT — definitions changed since the lockfile:"]
-    lines += [f"  - removed  {ref}" for ref in diff.removed]
-    lines += [f"  + added    {ref}" for ref in diff.added]
-    lines += [f"  ~ mutated  {ref}" for ref in diff.mutated]
+        lines = ["verify: OK — no changes since the lockfile."]
+    else:
+        lines = ["verify: DRIFT — definitions changed since the lockfile:"]
+        lines += [f"  - removed  {ref}" for ref in diff.removed]
+        lines += [f"  + added    {ref}" for ref in diff.added]
+        lines += [f"  ~ mutated  {ref}" for ref in diff.mutated]
+    if diff.server_info_unlocked:
+        lines.append(
+            "note: this lockfile predates serverInfo hashing — the server's name, version "
+            "and instructions are not covered. Re-run scan to lock them."
+        )
     return "\n".join(lines) + "\n"

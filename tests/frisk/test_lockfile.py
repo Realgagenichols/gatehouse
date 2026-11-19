@@ -25,13 +25,19 @@ def inv(*items) -> Inventory:
     return Inventory(items=list(items))
 
 
+def definitions(locked):
+    """The definition entries of a lock — everything but the leading serverInfo entry (R11)."""
+    assert locked[0][1] == "serverInfo"
+    return locked[1:]
+
+
 def test_write_then_read_round_trips(tmp_path):
     lock_path = tmp_path / "frisk.lock"
     inventory = inv(item("a"), item("b"))
     write_lock(lock_path, inventory)
     locked = read_lock(lock_path)
     # An ordered list of (hash, ref) pairs, not a dict: a dict silently drops duplicate refs.
-    assert [ref for _, ref in locked] == ["tool:a", "tool:b"]
+    assert [ref for _, ref in definitions(locked)] == ["tool:a", "tool:b"]
     assert dict((ref, digest) for digest, ref in locked)["tool:a"] == hash_item(item("a"))
 
 
@@ -88,7 +94,7 @@ def test_name_with_unicode_line_separators_round_trips(tmp_path):
     write_lock(lock_path, inv(item(evil_name)))
     locked = read_lock(lock_path)
     # Exactly one entry survived, with its full name intact.
-    assert len(locked) == 1
+    assert len(definitions(locked)) == 1
     # Unchanged inventory → no drift; a real change → detected as mutated (not corrupted).
     assert not diff_lock(locked, inv(item(evil_name))).changed
     assert diff_lock(locked, inv(item(evil_name, desc="changed"))).mutated
@@ -99,5 +105,5 @@ def test_name_with_raw_newline_cannot_forge_a_second_entry(tmp_path):
     lock_path = tmp_path / "frisk.lock"
     write_lock(lock_path, inv(item("a\nb\tc")))
     locked = read_lock(lock_path)
-    assert len(locked) == 1  # one entry, not two
-    assert "\\x0a" in locked[0][1]  # newline visibly escaped
+    assert len(definitions(locked)) == 1  # one entry, not two
+    assert "\\x0a" in definitions(locked)[0][1]  # newline visibly escaped
