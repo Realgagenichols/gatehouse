@@ -23,9 +23,18 @@ gatehouse {__version__} — security suite for AI agents
 
 usage: gatehouse <command> [args...]
 
+Get started
+  setup                 protect Claude Code, Claude Desktop and Cursor (shows a plan first)
+  status                is everything wired, which mode, last vet results, audit health
+  mode {{observe,enforce}}
+                        observe: log only (the default after setup); enforce: block
+  uninstall             remove everything setup added and restore your configs
+
 Vet MCP servers before you trust them
-  scan <server...>      sandboxed scan of an MCP server's tool definitions
-  verify <server...>    re-check a server against its lockfile (rug-pull detection)
+  scan --all            vet every MCP server of every detected agent
+  scan <server...>      sandboxed scan of one MCP server's tool definitions
+  verify --all          re-check every vetted server for changes (rug-pull detection)
+  verify <server...>    re-check one server against its lockfile
 
 Firewall tool traffic
   gateway {{{",".join(GATEWAY_VERBS)}}}
@@ -95,9 +104,36 @@ def _hook(argv: list[str]) -> int:
     return _call(lambda: main(argv))
 
 
+def _suite(verb: str) -> Callable[[list[str]], int]:
+    def route(argv: list[str]) -> int:
+        from gatehouse import setup
+
+        return _call(lambda: setup.main(verb, argv))
+
+    return route
+
+
+def _vet(verb: str) -> Callable[[list[str]], int]:
+    """`scan`/`verify` go to the vetter; with `--all` they cover every configured server."""
+
+    def route(argv: list[str]) -> int:
+        if argv[:1] == ["--all"]:
+            from gatehouse import setup
+
+            fn = setup.scan_all if verb == "scan" else setup.verify_all
+            return _call(lambda: fn(argv[1:]))
+        return _frisk([verb, *argv])
+
+    return route
+
+
 ROUTES: dict[str, Callable[[list[str]], int]] = {
-    "scan": lambda a: _frisk(["scan", *a]),
-    "verify": lambda a: _frisk(["verify", *a]),
+    "setup": _suite("setup"),
+    "uninstall": _suite("uninstall"),
+    "status": _suite("status"),
+    "mode": _suite("mode"),
+    "scan": _vet("scan"),
+    "verify": _vet("verify"),
     "gateway": _gateway,
     "audit": lambda a: _tollbooth(["audit", *a]),
     "report": lambda a: _tollbooth(["report", *a]),

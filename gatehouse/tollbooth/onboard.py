@@ -660,7 +660,7 @@ def render_plan(plan: InitPlan) -> str:
     if any(cp.client.name == "cursor" for cp in plan.clients):
         lines.append(
             "Note: Cursor also runs Claude Code's hooks (~/.claude/settings.json). "
-            "the firewall's Claude Code rules don't recognize Cursor's tool names yet, "
+            "The firewall's Claude Code rules don't recognize Cursor's tool names yet, "
             "so for Cursor count on the gateway only."
         )
     return "\n".join(lines) + "\n"
