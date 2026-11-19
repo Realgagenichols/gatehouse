@@ -72,6 +72,10 @@ def test_scan_all_reports_drift_and_keeps_the_old_baseline(home):
     write_json(cursor, {"mcpServers": {"notes": fixture_server("mutated")}})
     rescan = gh(home, "scan", "--all")
     assert rescan.returncode == 2 and "CHANGED" in rescan.stdout
+    # R53: the user can see what changed — the description it had, and what it says now.
+    assert "was: " in rescan.stdout and "now: " in rescan.stdout, rescan.stdout
+    # ...and the window is placed where they differ, not cut off before it.
+    assert "(silently changed)" in rescan.stdout, rescan.stdout
     assert gh(home, "verify", "--all").returncode == 2, "baseline was overwritten"
     accept = gh(home, "scan", "--all", "--accept-changes")
     assert accept.returncode == 0, accept.stdout
@@ -82,10 +86,10 @@ def test_a_server_that_fails_to_start_keeps_its_baseline(home):
     cursor = write_json(home / ".cursor" / "mcp.json",
                         {"mcpServers": {"notes": fixture_server("benign")}})
     gh(home, "scan", "--all")
-    lock = (home / ".config" / "gatehouse" / "vet" / "frisk.lock").read_text()
+    lock = (home / ".config" / "gatehouse" / "vet" / "baseline.lock").read_text()
     write_json(cursor, {"mcpServers": {"notes": {"command": "/nonexistent/server"}}})
     assert gh(home, "scan", "--all").returncode == 2
-    assert (home / ".config" / "gatehouse" / "vet" / "frisk.lock").read_text() == lock
+    assert (home / ".config" / "gatehouse" / "vet" / "baseline.lock").read_text() == lock
 
 
 # -- HIGH-3: a server that ignores SIGTERM cannot hang the scan ----------------------------

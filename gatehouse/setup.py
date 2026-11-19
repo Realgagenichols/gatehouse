@@ -13,7 +13,7 @@ module adds what makes it a suite, under three rules learned the hard way:
   whole group is killed when it passes — a server that ignores SIGTERM cannot hang setup.
 
 Vet state lives in ``<config dir>/vet/`` (0700): ``servers.json`` (every discovered server, with
-its own env — removed by `uninstall`), ``frisk.lock`` (per-server baselines) and
+its own env — removed by `uninstall`), ``baseline.lock`` (per-server baselines) and
 ``last-scan.json`` (verdicts only, merged per server, read by `status`).
 """
 
@@ -88,7 +88,10 @@ CONCERNS = {
 
 def _vet_paths(home: Path, env) -> tuple[Path, Path, Path]:
     vdir = config_dir(home, env) / VET_DIR
-    return vdir / "servers.json", vdir / "frisk.lock", vdir / "last-scan.json"
+    lock = vdir / "baseline.lock"
+    if not lock.exists() and (vdir / "frisk.lock").exists():  # written before 0.5's rename
+        (vdir / "frisk.lock").rename(lock)
+    return vdir / "servers.json", lock, vdir / "last-scan.json"
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -198,26 +201,39 @@ def _defs_path(vdir: Path, key: str) -> Path:
     return vdir / "definitions" / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".json")
 
 
+def _around_difference(old: str, new: str, width: int = 150) -> tuple[str, str]:
+    """Both texts cut to the same window starting just before they first differ — a change at
+    the end of a long description must not be truncated away."""
+    old, new = " ".join(old.split()), " ".join(new.split())
+    first = next((i for i, (a, b) in enumerate(zip(old, new, strict=False)) if a != b),
+                 min(len(old), len(new)))
+    start = max(0, first - 30)
+
+    def window(text: str) -> str:
+        piece = text[start:start + width]
+        return ("…" if start else "") + piece + ("…" if start + width < len(text) else "")
+
+    return window(old), window(new)
+
+
 def _before_after(old: list[dict], new: list[dict], refs: list[str]) -> list[str]:
     """For each changed ref: the description it had when vetted, and what it says now."""
-    def short(text: object) -> str:
-        t = " ".join(str(text or "").split())
-        return t if len(t) <= 160 else t[:157] + "…"
-
-    before = {d.get("ref"): d.get("description") for d in old if isinstance(d, dict)}
-    after = {d.get("ref"): d.get("description") for d in new if isinstance(d, dict)}
+    before = {d.get("ref"): str(d.get("description") or "") for d in old if isinstance(d, dict)}
+    after = {d.get("ref"): str(d.get("description") or "") for d in new if isinstance(d, dict)}
     lines = []
     for change in refs:
         mark, ref = change[0], change[2:]
         if mark == "+":
-            lines.append(f"added    {ref}: {short(after.get(ref))}")
+            shown, _ = _around_difference(after.get(ref, ""), "")
+            lines.append(f"added    {ref}: {shown}")
         elif mark == "-":
             lines.append(f"removed  {ref}")
         else:
             lines.append(f"changed  {ref}")
             if ref in before or ref in after:
-                lines.append(f"           was: {short(before.get(ref))}")
-                lines.append(f"           now: {short(after.get(ref))}")
+                was, now = _around_difference(before.get(ref, ""), after.get(ref, ""))
+                lines.append(f"           was: {was}")
+                lines.append(f"           now: {now}")
     return lines
 
 
@@ -920,20 +936,29 @@ def cmd_verify_all(_args: argparse.Namespace) -> int:
                      record=False)
     for r in results:
         if r.outcome == "changed":
-            print(f"  [CHNG] {r.key}: {', '.join(r.changed)}")
+            print(f"  {'CHANGED':<10} {r.key} — changed since it was vetted:")
+            for line in r.before_after or [", ".join(r.changed or [])]:
+                print(f"  {'':<12}{line}")
         elif r.status != "scanned":
-            print(f"  [ERR ] {r.key}: NOT checked — {r.detail}")
+            print(f"  {'UNCHECKED':<10} {r.key} — could not be checked: {r.detail}")
         else:
-            print(f"  [ok  ] {r.key}: unchanged since vetted")
+            print(f"  {'unchanged':<10} {r.key}")
     for key in unvetted:
-        print(f"  [new ] {key}: not vetted yet — run `gatehouse scan --all`")
-    drifted = sum(r.outcome == "changed" for r in results)
+        print(f"  {'NEW':<10} {key} — not vetted yet")
+    changed = sum(r.outcome == "changed" for r in results)
     errors = sum(r.status != "scanned" for r in results)
-    if drifted or errors or unvetted:
-        print(f"result: FAILED — {drifted} drifted, {errors} could not be checked, "
-              f"{len(unvetted)} not vetted")
+    if changed or errors or unvetted:
+        parts = [f"{changed} changed"] if changed else []
+        parts += [f"{errors} could not be checked"] if errors else []
+        parts += [f"{len(unvetted)} not vetted yet"] if unvetted else []
+        print(f"Needs attention: {', '.join(parts)}.")
+        if changed:
+            print("Review the change; if you trust it: `gatehouse scan --all --accept-changes "
+                  "<server>`. If not, remove the server.")
+        if unvetted:
+            print("Vet new servers with `gatehouse scan --all`.")
         return 2
-    print(f"result: OK — {len(results)} server(s) match their baseline")
+    print(f"All {len(results)} vetted server(s) are unchanged.")
     return 0
 
 

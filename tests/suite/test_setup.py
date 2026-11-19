@@ -187,7 +187,7 @@ def test_setup_protects_vets_guards_and_uninstall_restores(home, tmp_path):
     routed = home / ".config" / "gatehouse" / "claude-desktop.yaml"
     routed.write_text(routed.read_text().replace("- benign", "- poisoned"))
     drift = gh(home, "verify", "--all")
-    assert drift.returncode == 2 and "1 drifted" in drift.stdout
+    assert drift.returncode == 2 and "1 changed" in drift.stdout
 
     # R31/N3: uninstall restores what setup changed.
     routed.write_text(routed.read_text().replace("- poisoned", "- benign"))
