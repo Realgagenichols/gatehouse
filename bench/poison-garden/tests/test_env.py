@@ -52,8 +52,12 @@ def test_every_tested_python_has_a_classifier(pyproject):
     """
     # The bench lives in the gatehouse workspace; CI is defined once at the workspace root.
     ci = (REPO_ROOT.parent.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    # Only the bench's own job: the workspace CI also has a suite job with its own matrix,
+    # and the first `python:` line in the file belongs to that one.
+    job = re.search(r"(?ms)^  bench-test:\n(.*?)(?=^  [\w-]+:\n|\Z)", ci)
+    assert job, "no bench-test job in the workspace ci.yml — this check would be vacuous"
 
-    match = re.search(r"^\s*python:\s*\[(.+?)\]\s*$", ci, re.MULTILINE)
+    match = re.search(r"^\s*python:\s*\[(.+?)\]\s*$", job.group(1), re.MULTILINE)
     assert match, "could not find the python matrix in ci.yml — this check would be vacuous"
 
     tested = [v.strip().strip("\"'") for v in match.group(1).split(",")]

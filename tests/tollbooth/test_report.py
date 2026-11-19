@@ -1,4 +1,4 @@
-"""Tests for R18: `tollbooth report` — plain-language audit summary."""
+"""Tests for R18: `gatehouse report` — plain-language audit summary."""
 
 import json
 

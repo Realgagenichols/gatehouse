@@ -436,15 +436,15 @@ def render_starter_yaml(config: GatewayConfig) -> str:
 
 
 def config_dir_for(home: Path, env: Mapping[str, str]) -> Path:
-    """Where `tollbooth init` keeps per-client configs and the shared audit log
-    (R17/R18): `$XDG_CONFIG_HOME/tollbooth`, else `<home>/.config/tollbooth`."""
+    """Where `gatehouse setup` keeps per-client configs and the shared audit log
+    (R17/R18): `$XDG_CONFIG_HOME/gatehouse`, else `<home>/.config/gatehouse`."""
     # Per the XDG spec a relative value is invalid and ignored — honoring it
     # would put secret-bearing configs in the cwd and write paths into client
     # configs that no shell will ever expand (Cursor/Desktop spawn directly).
     base = env.get("XDG_CONFIG_HOME") or ""
     if not os.path.isabs(base):
         base = str(home / ".config")
-    return Path(base) / "tollbooth"
+    return Path(base) / "gatehouse"
 
 
 def default_config_dir() -> Path:
@@ -483,17 +483,28 @@ def config_digest(config: GatewayConfig) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+# The suite's single executable. Clients run the gateway as `gatehouse gateway run -c …`
+# and Claude Code runs the adapter as `gatehouse hook pre|post …`.
+BINARY = "gatehouse"
+GATEWAY_RUN_ARGS = ("gateway", "run")
+
+
 def _gateway_command() -> str:
-    """Absolute path to the tollbooth binary, for the emitted client config.
+    """Absolute path to the gatehouse binary, for the emitted client config.
 
     MCP clients spawn servers with a minimal environment — a venv-installed
-    `tollbooth` is not on their PATH, so a bare command name would not start.
+    `gatehouse` is not on their PATH, so a bare command name would not start.
+    Resolution prefers the binary next to the running interpreter: `which` could
+    find a different (stale) install earlier on PATH.
     """
     argv0 = Path(sys.argv[0])
-    if argv0.name == "tollbooth" and argv0.exists():
-        return str(argv0.resolve())
-    found = shutil.which("tollbooth")
-    return found or "tollbooth"
+    if argv0.name == BINARY and argv0.exists():
+        return str(argv0.absolute())
+    sibling = Path(sys.prefix) / "bin" / BINARY
+    if sibling.exists():
+        return str(sibling)
+    found = shutil.which(BINARY)
+    return found or BINARY
 
 
 def emit_client_config(path: str | Path) -> dict:
@@ -505,9 +516,9 @@ def emit_client_config(path: str | Path) -> dict:
     load_config(path)
     return {
         "mcpServers": {
-            "tollbooth": {
+            BINARY: {
                 "command": _gateway_command(),
-                "args": ["run", "-c", str(path.resolve())],
+                "args": [*GATEWAY_RUN_ARGS, "-c", str(path.resolve())],
             }
         }
     }

@@ -1,3 +1,8 @@
+> **gatehouse note:** this is the original standalone README, kept for its detail. In gatehouse the
+> commands are: `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
+> → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
+> `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+
 <div align="center">
 
 # 🛡️ claude-dlp-guard

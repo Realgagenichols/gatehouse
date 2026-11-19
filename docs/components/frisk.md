@@ -1,3 +1,8 @@
+> **gatehouse note:** this is the original standalone README, kept for its detail. In gatehouse the
+> commands are: `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
+> → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
+> `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Realgagenichols/frisk/main/assets/header.svg" alt="frisk — vet a third-party MCP server before you trust it" width="860">
 </p>

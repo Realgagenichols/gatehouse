@@ -168,7 +168,7 @@ class TestStorageSecretHygiene:
 
 def test_storage_dir_honors_xdg(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "custom"))
-    assert oauth_storage_dir() == tmp_path / "custom" / "tollbooth" / "oauth"
+    assert oauth_storage_dir() == tmp_path / "custom" / "gatehouse" / "oauth"
 
 
 def _free_port() -> int:

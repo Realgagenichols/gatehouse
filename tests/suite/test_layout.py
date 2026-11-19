@@ -8,8 +8,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 TOP_LEVEL = re.compile(r"^\s*(?:from|import)\s+(frisk|tollbooth|dlpguard)\b", re.M)
-STRING_MODULE = re.compile(r"[\"'](?:frisk|tollbooth|dlpguard)\.(?:core|cli|hook|rules|main|"
-                           r"sandbox|connector|lockfile|dlp|policy|config|audit|pipeline)\b")
+# Any quoted dotted path rooted at a bare component name (mock.patch targets, import_module,
+# plugin specs, logger names). Derived, not listed: a hand-kept submodule list missed half of
+# tollbooth (M1 review #3). File names (`frisk.lock`, `frisk.md`) are not modules.
+STRING_MODULE = re.compile(
+    r"[\"'](?:frisk|tollbooth|dlpguard)\.(?!(?:lock|yaml|json|md|toml|log)\b)\w"
+)
 BENCH = re.compile(r"\bpoison_garden\b")
 
 

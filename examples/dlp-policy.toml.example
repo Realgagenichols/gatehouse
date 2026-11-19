@@ -1,6 +1,6 @@
 # claude-dlp-guard policy configuration
 #
-# Copy this file to ~/.config/dlpguard/policy.toml and edit to customize.
+# Copy this file to ~/.config/gatehouse/dlp-policy.toml and edit to customize.
 # All sections are optional — defaults apply when omitted.
 #
 # Tier names (RESTRICTED, CONFIDENTIAL, INTERNAL, PUBLIC) are stable enum

@@ -1,4 +1,4 @@
-"""Tests for R17 (`tollbooth init`) and R19 (`tollbooth uninstall`).
+"""Tests for R17 (`gatehouse setup`) and R19 (`gatehouse uninstall`).
 
 Everything here runs against a SANDBOX home. The autouse guard below is a
 control that does not depend on any test's cooperation (P56): it fingerprints
@@ -30,7 +30,7 @@ from gatehouse.tollbooth.onboard import (
 
 # A real executable stand-in: init verifies the wired binary exists (W6).
 _BIN_DIR = tempfile.mkdtemp(prefix="tb-bin-")
-BIN = os.path.join(_BIN_DIR, "tollbooth")
+BIN = os.path.join(_BIN_DIR, "gatehouse")
 with open(BIN, "w", encoding="utf-8") as _fh:
     _fh.write("#!/bin/sh\n")
 os.chmod(BIN, 0o755)
@@ -51,7 +51,7 @@ def _fingerprint():
             out[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
             out[str(path)] = None
-    real_dir = _REAL_HOME / ".config" / "tollbooth"
+    real_dir = _REAL_HOME / ".config" / "gatehouse"
     out["dir"] = sorted(p.name for p in real_dir.iterdir()) if real_dir.is_dir() else None
     return out
 
@@ -228,7 +228,7 @@ class TestInit:
         claude_json = (home / ".claude.json").read_bytes()
         init(home, env, platform, only="claude-code")
         settings = read_json(home / ".claude" / "settings.json")
-        cfg = home / ".config" / "tollbooth" / "claude-code.yaml"
+        cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
         pre = settings["hooks"]["PreToolUse"]
         assert pre[0] == USER_HOOK  # the user's hook stays first, untouched
         assert pre[1]["hooks"][0]["command"] == f"{BIN} hook pre -c {cfg}"
@@ -241,24 +241,24 @@ class TestInit:
 
         config = load_config(cfg)
         assert config.mode == "observe" and config.servers == {}
-        assert config.audit.log == str(home / ".config" / "tollbooth" / "audit.jsonl")
+        assert config.audit.log == str(home / ".config" / "gatehouse" / "audit.jsonl")
         assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
 
     def test_cursor_servers_moved_behind_gateway(self, sandbox):
         home, env, platform = sandbox
         original = (home / ".cursor" / "mcp.json").read_bytes()
         plan, _ = init(home, env, platform, only="cursor")
-        cfg = home / ".config" / "tollbooth" / "cursor.yaml"
+        cfg = home / ".config" / "gatehouse" / "cursor.yaml"
         servers = read_json(home / ".cursor" / "mcp.json")["mcpServers"]
         assert servers == {
             "legacy": CURSOR_SERVERS["legacy"],
-            "tollbooth": {"command": BIN, "args": ["run", "-c", str(cfg)]},
+            "gatehouse": {"command": BIN, "args": ["gateway", "run", "-c", str(cfg)]},
         }
         from gatehouse.tollbooth.config import load_config
 
         assert set(load_config(cfg).servers) == {"github", "linear"}
         assert "not protected: legacy (SSE transport is not supported" in render_plan(plan)
-        [bak] = (home / ".config" / "tollbooth" / "backups").glob("cursor-*.json")
+        [bak] = (home / ".config" / "gatehouse" / "backups").glob("cursor-*.json")
         assert bak.read_bytes() == original
 
     def test_rerun_is_idempotent(self, sandbox):
@@ -271,7 +271,7 @@ class TestInit:
 
     def test_existing_yaml_with_different_servers_is_refused(self, sandbox):
         home, env, platform = sandbox
-        cfg_dir = home / ".config" / "tollbooth"
+        cfg_dir = home / ".config" / "gatehouse"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "cursor.yaml").write_text("servers: {}\n", encoding="utf-8")
         before = (home / ".cursor" / "mcp.json").read_bytes()
@@ -286,7 +286,7 @@ class TestInit:
         # reuse them, not dead-end on "already exists".
         home, env, platform = sandbox
         init(home, env, platform)
-        cfg = home / ".config" / "tollbooth" / "claude-code.yaml"
+        cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
         edited = cfg.read_text(encoding="utf-8").replace("mode: observe", "mode: enforce")
         cfg.write_text(edited, encoding="utf-8")
         apply_uninstall(build_uninstall_plan(home, env, platform))
@@ -298,7 +298,7 @@ class TestInit:
         }
         assert cfg.read_text(encoding="utf-8") == edited  # the user's edit survives
         assert "reuse" in render_plan(plan)
-        assert "tollbooth" in read_json(home / ".cursor" / "mcp.json")["mcpServers"]
+        assert "gatehouse" in read_json(home / ".cursor" / "mcp.json")["mcpServers"]
 
     def test_failed_write_never_deletes_a_reused_config(self, sandbox, monkeypatch):
         home, env, platform = sandbox
@@ -313,11 +313,11 @@ class TestInit:
         monkeypatch.setattr(onboard, "write_json_atomic", boom)
         with pytest.raises(OnboardError):
             apply_plan(plan)
-        assert (home / ".config" / "tollbooth" / "cursor.yaml").exists()
+        assert (home / ".config" / "gatehouse" / "cursor.yaml").exists()
 
     def test_unloadable_existing_config_is_refused(self, sandbox):
         home, env, platform = sandbox
-        cfg_dir = home / ".config" / "tollbooth"
+        cfg_dir = home / ".config" / "gatehouse"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "claude-code.yaml").write_text("mode: [\n", encoding="utf-8")
         plan, _ = init(home, env, platform, only="claude-code")
@@ -328,7 +328,7 @@ class TestInit:
         home, env, platform = sandbox
         path = home / ".cursor" / "mcp.json"
         path.write_text(json.dumps({"mcpServers": {
-            "tollbooth": {"command": "something-else"}, **CURSOR_SERVERS}}), encoding="utf-8")
+            "gatehouse": {"command": "something-else"}, **CURSOR_SERVERS}}), encoding="utf-8")
         before = path.read_bytes()
         plan, _ = init(home, env, platform, only="cursor")
         assert plan.clients[0].status == "refuse"
@@ -344,7 +344,7 @@ class TestInit:
         plan, _ = init(home, env, platform, only="cursor")
         assert plan.clients[0].status == "skip"
         assert path.read_bytes() == before
-        assert not (home / ".config" / "tollbooth" / "cursor.yaml").exists()
+        assert not (home / ".config" / "gatehouse" / "cursor.yaml").exists()
 
     def test_failed_client_write_rolls_back_its_yaml(self, sandbox, monkeypatch):
         home, env, platform = sandbox
@@ -356,7 +356,7 @@ class TestInit:
         monkeypatch.setattr(onboard, "write_json_atomic", boom)
         with pytest.raises(OnboardError):
             apply_plan(plan)
-        assert not (home / ".config" / "tollbooth" / "cursor.yaml").exists()
+        assert not (home / ".config" / "gatehouse" / "cursor.yaml").exists()
 
     def test_install_command_runs_first_and_failure_writes_nothing(self, sandbox):
         home, env, platform = sandbox
@@ -398,18 +398,18 @@ class TestResolveBinary:
         binary, install = resolve_binary(
             prefix=prefix, env={"UV": "/u/uv"}, version="0.4.0", run=run
         )
-        assert binary == "/u/bin/tollbooth"
+        assert binary == "/u/bin/gatehouse"
         assert install == [
-            "/u/uv", "tool", "install", "--compile-bytecode", "mcp-tollbooth==0.4.0"
+            "/u/uv", "tool", "install", "--compile-bytecode", "agent-gatehouse==0.4.0"
         ]
 
     def test_normal_install_uses_running_binary(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(onboard, "_gateway_command", lambda: "/usr/local/bin/tollbooth")
+        monkeypatch.setattr(onboard, "_gateway_command", lambda: "/usr/local/bin/gatehouse")
         run = FakeRun({("cache", "dir"): f"{tmp_path / 'cache'}\n"})
         binary, install = resolve_binary(
             prefix=tmp_path / "venv", env={"UV": "/u/uv"}, version="0.4.0", run=run
         )
-        assert (binary, install) == ("/usr/local/bin/tollbooth", None)
+        assert (binary, install) == ("/usr/local/bin/gatehouse", None)
 
     def test_uvx_without_known_version_refuses(self, tmp_path):
         cache = tmp_path / "cache"
@@ -431,7 +431,7 @@ class TestUninstall:
             **d, "mcpServers": {**d["mcpServers"], "notes": {"command": "notes-mcp"}}})
         apply_uninstall(build_uninstall_plan(home, env, platform, only="cursor"))
         servers = read_json(path)["mcpServers"]
-        assert "tollbooth" not in servers
+        assert "gatehouse" not in servers
         assert servers == {**CURSOR_SERVERS, "notes": {"command": "notes-mcp"}}
 
     def test_user_hooks_survive_and_hooks_restored_exactly(self, sandbox):
@@ -453,12 +453,12 @@ class TestUninstall:
     def test_keeps_yaml_and_audit_log(self, sandbox):
         home, env, platform = sandbox
         init(home, env, platform)
-        cfg_dir = home / ".config" / "tollbooth"
+        cfg_dir = home / ".config" / "gatehouse"
         (cfg_dir / "audit.jsonl").write_text("{}\n", encoding="utf-8")
         plan = build_uninstall_plan(home, env, platform)
         messages = "\n".join(apply_uninstall(plan))
         assert (cfg_dir / "cursor.yaml").exists() and (cfg_dir / "audit.jsonl").exists()
-        assert "~/.config/tollbooth" in messages
+        assert "~/.config/gatehouse" in messages
 
     def test_nothing_installed(self, sandbox):
         home, env, platform = sandbox
@@ -497,7 +497,7 @@ class TestUninstallEdges:
         for _ in range(2):
             init(home, env, platform, only="cursor")
             apply_uninstall(build_uninstall_plan(home, env, platform, only="cursor"))
-            (home / ".config" / "tollbooth" / "cursor.yaml").unlink()  # user cleans up
+            (home / ".config" / "gatehouse" / "cursor.yaml").unlink()  # user cleans up
         assert read_json(path) == original
 
     def test_server_readded_between_plan_and_apply_is_kept(self, sandbox):
@@ -567,8 +567,8 @@ class TestCli:
         code, out, _ = self.run_cli(monkeypatch, capsys, "init", "--client", "cursor",
                                     tty=True, answer="y")
         assert code == 0
-        assert "tollbooth" in read_json(cli_home / ".cursor" / "mcp.json")["mcpServers"]
-        assert "tollbooth report" in out
+        assert "gatehouse" in read_json(cli_home / ".cursor" / "mcp.json")["mcpServers"]
+        assert "gatehouse report" in out
 
     def test_yes_with_client_limits_the_run(self, cli_home, monkeypatch, capsys):
         settings = (cli_home / ".claude" / "settings.json").read_bytes()
@@ -582,7 +582,7 @@ class TestCli:
         self.run_cli(monkeypatch, capsys, "init", "--client", "cursor", "--yes")
         code, out, _ = self.run_cli(monkeypatch, capsys, "uninstall", "--client", "cursor",
                                     "--yes")
-        assert code == 0 and "tollbooth removed" in out
+        assert code == 0 and "gatehouse removed" in out
         assert read_json(cli_home / ".cursor" / "mcp.json") == cursor
 
     def test_refused_client_exits_nonzero_but_others_apply(self, cli_home, monkeypatch, capsys):
@@ -633,7 +633,7 @@ class TestPresentation:
     def test_plan_shows_home_relative_paths(self, sandbox):
         home, env, platform = sandbox
         text = render_plan(build_init_plan(home, env, binary=BIN, platform=platform))
-        assert "~/.cursor/mcp.json" in text and "~/.config/tollbooth/cursor.yaml" in text
+        assert "~/.cursor/mcp.json" in text and "~/.config/gatehouse/cursor.yaml" in text
         assert str(home) not in text
 
 
@@ -651,7 +651,7 @@ class TestEngineReviewFixes:
             "claude-code": "install", "claude-desktop": "install", "cursor": "refuse",
         }
         assert "not valid JSON" in render_plan(plan)
-        assert "tollbooth" in read_json(
+        assert "gatehouse" in read_json(
             home / "Library/Application Support/Claude/claude_desktop_config.json"
         )["mcpServers"]
 
@@ -683,7 +683,7 @@ class TestEngineReviewFixes:
     def test_hook_command_must_be_tollbooth(self):
         from gatehouse.tollbooth.hook import parse_hook_command
 
-        assert parse_hook_command("/opt/x/tollbooth hook pre -c /c/a.yaml") is not None
+        assert parse_hook_command("/opt/x/gatehouse hook pre -c /c/a.yaml") is not None
         assert parse_hook_command("/opt/x/other-tool hook pre -c /c/a.yaml") is None
 
     def test_os_errors_become_onboard_errors(self, tmp_path, monkeypatch):
@@ -714,7 +714,7 @@ class TestEngineReviewFixes:
 
     def test_existing_loose_config_dir_is_tightened(self, sandbox):
         home, env, platform = sandbox
-        cfg_dir = home / ".config" / "tollbooth"
+        cfg_dir = home / ".config" / "gatehouse"
         cfg_dir.mkdir(parents=True, mode=0o755)
         cfg_dir.chmod(0o755)
         init(home, env, platform, only="cursor")
@@ -724,7 +724,7 @@ class TestEngineReviewFixes:
     def test_uninstall_restores_from_the_latest_backup(self, sandbox):
         home, env, platform = sandbox
         path = home / ".cursor" / "mcp.json"
-        cfg = home / ".config" / "tollbooth" / "cursor.yaml"
+        cfg = home / ".config" / "gatehouse" / "cursor.yaml"
         init(home, env, platform, only="cursor")
         apply_uninstall(build_uninstall_plan(home, env, platform, only="cursor"))
         cfg.unlink()  # start fresh: the server set is about to change
@@ -763,7 +763,7 @@ class TestOpusO2Fixes:
         home, env, platform = sandbox
         path = home / ".claude" / "settings.json"
         own = {"matcher": "*", "hooks": [
-            {"type": "command", "command": "/opt/tollbooth hook pre -c /etc/mine.yaml"}]}
+            {"type": "command", "command": "/opt/gatehouse hook pre -c /etc/mine.yaml"}]}
         write_json_atomic(path, lambda d: {**d, "hooks": {
             **d["hooks"], "PreToolUse": d["hooks"]["PreToolUse"] + [own]}})
         init(home, env, platform, only="claude-code")
@@ -774,8 +774,8 @@ class TestOpusO2Fixes:
         # mutation gap `is-our-gw`: a pre-O2 emit-config entry is not ours.
         home, env, platform = sandbox
         path = home / ".cursor" / "mcp.json"
-        path.write_text(json.dumps({"mcpServers": {"tollbooth": {
-            "command": BIN, "args": ["run", "-c", "/elsewhere/tollbooth.yaml"]}}}),
+        path.write_text(json.dumps({"mcpServers": {"gatehouse": {
+            "command": BIN, "args": ["gateway", "run", "-c", "/elsewhere/tollbooth.yaml"]}}}),
             encoding="utf-8")
         plan, _ = init(home, env, platform, only="cursor")
         assert plan.clients[0].status == "refuse"
@@ -799,7 +799,7 @@ class TestOpusO2Fixes:
     def test_non_absolute_xdg_config_home_is_ignored(self, sandbox, xdg):
         home, _, platform = sandbox
         plan = build_init_plan(home, {"XDG_CONFIG_HOME": xdg}, binary=BIN, platform=platform)
-        assert plan.config_dir == home / ".config" / "tollbooth"
+        assert plan.config_dir == home / ".config" / "gatehouse"
 
     def test_tilde_claude_config_dir_resolves_against_home(self, tmp_path):
         (tmp_path / "cc").mkdir()
@@ -810,7 +810,7 @@ class TestOpusO2Fixes:
     def test_broken_config_is_reported_not_already_protected(self, sandbox):
         home, env, platform = sandbox
         init(home, env, platform, only="claude-code")
-        cfg = home / ".config" / "tollbooth" / "claude-code.yaml"
+        cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8") + "bogus_key: 1\n", encoding="utf-8")
         plan = build_init_plan(home, env, binary=BIN, platform=platform, only="claude-code")
         assert plan.clients[0].status == "broken"
@@ -819,7 +819,7 @@ class TestOpusO2Fixes:
 
     def test_missing_binary_is_reported_broken(self, sandbox, tmp_path):
         home, env, platform = sandbox
-        gone = str(tmp_path / "gone" / "tollbooth")
+        gone = str(tmp_path / "gone" / "gatehouse")
         plan = build_init_plan(home, env, binary=gone, platform=platform, only="cursor")
         apply_plan(plan)
         again = build_init_plan(home, env, binary=gone, platform=platform, only="cursor")
@@ -859,7 +859,7 @@ class TestOpusO2Fixes:
         monkeypatch.setattr(onboard, "resolve_binary", lambda **kw: (BIN, None))
         code, _, _ = TestCli.run_cli(monkeypatch, capsys, "init", "--client", "cursor", "--yes")
         assert code == 0
-        (home / ".config" / "tollbooth" / "backups").rename(home / "moved-backups")
+        (home / ".config" / "gatehouse" / "backups").rename(home / "moved-backups")
         code, out, _ = TestCli.run_cli(monkeypatch, capsys, "uninstall", "--client", "cursor",
                                        "--yes")
         assert code == 1 and "no backup" in out
@@ -880,7 +880,7 @@ class TestOpusO2Fixes:
         init(home, env, platform, only="cursor")
         wired = (home / ".cursor" / "mcp.json").read_bytes()
         apply_uninstall(build_uninstall_plan(home, env, platform, only="cursor"))
-        [bak] = (home / ".config" / "tollbooth" / "backups").glob("uninstall.cursor-*.json")
+        [bak] = (home / ".config" / "gatehouse" / "backups").glob("uninstall.cursor-*.json")
         assert bak.read_bytes() == wired
 
     def test_write_never_overwrites_existing_config(self, tmp_path):
@@ -894,7 +894,7 @@ class TestOpusO2Fixes:
         home, env, platform = sandbox
         plan = build_init_plan(home, env, binary=BIN, platform=platform, only="cursor")
         with pytest.raises(OnboardError, match="meanwhile"):
-            onboard._move_servers({"mcpServers": {"tollbooth": {}}}, plan.clients[0], BIN)
+            onboard._move_servers({"mcpServers": {"gatehouse": {}}}, plan.clients[0], BIN)
 
     # INFOs
     def test_backup_tie_break_picks_the_newest(self, tmp_path, monkeypatch):
@@ -922,7 +922,7 @@ class TestOpusO2Fixes:
         assert path.read_text(encoding="utf-8") == '{"x": 1e400}'
 
     def test_relative_binary_is_refused(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(onboard, "_gateway_command", lambda: "tollbooth")
+        monkeypatch.setattr(onboard, "_gateway_command", lambda: "gatehouse")
         run = FakeRun({("cache", "dir"): f"{tmp_path / 'cache'}\n"})
         with pytest.raises(OnboardError, match="absolute"):
             resolve_binary(prefix=tmp_path / "venv", env={"UV": "uv"}, version="1", run=run)
@@ -958,7 +958,7 @@ class TestOpusO2Fixes:
 class TestOpusReverifyFixes:
     """Opus re-verification: R1-R3, the R4 untested guards, INFOs 1-3."""
 
-    HAND = "/opt/tb/tollbooth hook {kind} -c /home/me/proj/tb.yaml"
+    HAND = "/opt/tb/gatehouse hook {kind} -c /home/me/proj/tb.yaml"
 
     @staticmethod
     def _add_hand_hooks(path, cmd):
@@ -982,7 +982,7 @@ class TestOpusReverifyFixes:
         home, env, platform = sandbox
         path = home / ".claude" / "settings.json"
         init(home, env, platform, only="claude-code")
-        stale = str(home / "xdg1" / "tollbooth" / "claude-code.yaml")
+        stale = str(home / "xdg1" / "gatehouse" / "claude-code.yaml")
         self._add_hand_hooks(path, f"{BIN} hook {{kind}} -c {stale}")
         plan = build_uninstall_plan(home, env, platform, only="claude-code")
         [cp] = plan.clients
@@ -1010,8 +1010,9 @@ class TestOpusReverifyFixes:
     def test_hand_wired_gateway_entry_is_absent_not_refused(self, sandbox):
         home, env, platform = sandbox
         path = home / ".cursor" / "mcp.json"
-        path.write_text(json.dumps({"mcpServers": {"tollbooth": {
-            "command": BIN, "args": ["run", "-c", "/home/me/proj/tb.yaml"]}}}), encoding="utf-8")
+        path.write_text(json.dumps({"mcpServers": {"gatehouse": {
+            "command": BIN, "args": ["gateway", "run", "-c", "/home/me/proj/tb.yaml"]}}}),
+            encoding="utf-8")
         plan = build_uninstall_plan(home, env, platform, only="cursor")
         assert plan.clients[0].status == "absent" and "by hand" in plan.clients[0].reason
 
@@ -1022,7 +1023,7 @@ class TestOpusReverifyFixes:
         path = home / ".cursor" / "mcp.json"
         original = read_json(path)
         init(home, env, platform, only="cursor")
-        cfg = home / ".config" / "tollbooth" / "cursor.yaml"
+        cfg = home / ".config" / "gatehouse" / "cursor.yaml"
         if damage == "rename":
             cfg.rename(cfg.with_suffix(".bak"))
         else:
@@ -1035,12 +1036,12 @@ class TestOpusReverifyFixes:
     def test_missing_config_message_says_missing_and_how_to_repair(self, sandbox):
         home, env, platform = sandbox
         init(home, env, platform, only="cursor")
-        (home / ".config" / "tollbooth" / "cursor.yaml").unlink()
+        (home / ".config" / "gatehouse" / "cursor.yaml").unlink()
         plan = build_init_plan(home, env, binary=BIN, platform=platform, only="cursor")
         reason = plan.clients[0].reason
         assert plan.clients[0].status == "broken"
         assert "missing" in reason and "exists" not in reason
-        assert "tollbooth uninstall" in reason
+        assert "gatehouse uninstall" in reason
 
     # R4 guards
     def test_uninstall_exits_one_when_one_refused_and_one_removed(
@@ -1054,7 +1055,7 @@ class TestOpusReverifyFixes:
         TestCli.run_cli(monkeypatch, capsys, "init", "--yes")
         (home / ".cursor" / "mcp.json").write_text("{ broken", encoding="utf-8")
         code, out, _ = TestCli.run_cli(monkeypatch, capsys, "uninstall", "--yes")
-        assert code == 1 and "claude-code: tollbooth removed" in out
+        assert code == 1 and "claude-code: gatehouse removed" in out
 
     def test_relative_claude_config_dir_is_refused_not_silently_ignored(self, tmp_path):
         (tmp_path / ".claude").mkdir()
@@ -1065,9 +1066,9 @@ class TestOpusReverifyFixes:
 
     def test_gateway_entry_must_have_exact_run_shape(self, sandbox):
         home, env, platform = sandbox
-        cfg = home / ".config" / "tollbooth" / "cursor.yaml"
+        cfg = home / ".config" / "gatehouse" / "cursor.yaml"
         path = home / ".cursor" / "mcp.json"
-        path.write_text(json.dumps({"mcpServers": {"tollbooth": {
+        path.write_text(json.dumps({"mcpServers": {"gatehouse": {
             "command": BIN, "args": ["serve", "-c", str(cfg)]}}}), encoding="utf-8")
         plan = build_init_plan(home, env, binary=BIN, platform=platform, only="cursor")
         assert plan.clients[0].status == "refuse"
@@ -1099,7 +1100,7 @@ class TestOpusReverifyFixes:
         home, env, platform = sandbox
         init(home, env, platform, only="claude-code")
         path = home / ".claude" / "settings.json"
-        path.write_text(path.read_text(encoding="utf-8").replace(BIN, "tollbooth"),
+        path.write_text(path.read_text(encoding="utf-8").replace(BIN, "gatehouse"),
                         encoding="utf-8")
         plan = build_init_plan(home, env, binary=BIN, platform=platform, only="claude-code")
         assert plan.clients[0].status == "broken"
@@ -1127,7 +1128,7 @@ class TestOpusReverifyFixes:
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
         monkeypatch.setattr(onboard, "resolve_binary", lambda **kw: (BIN, None))
         TestCli.run_cli(monkeypatch, capsys, "init", "--client", "claude-code", "--yes")
-        stale = str(home / "xdg1" / "tollbooth" / "claude-code.yaml")
+        stale = str(home / "xdg1" / "gatehouse" / "claude-code.yaml")
         self._add_hand_hooks(home / ".claude" / "settings.json",
                              f"{BIN} hook {{kind}} -c {stale}")
         code, out, _ = TestCli.run_cli(monkeypatch, capsys, "uninstall", "--client",
@@ -1139,7 +1140,7 @@ class TestOpusReverifyFixes:
         home, env, platform = sandbox
         path = home / ".cursor" / "mcp.json"
         init(home, env, platform, only="cursor")
-        (home / ".config" / "tollbooth" / "cursor.yaml").unlink()
+        (home / ".config" / "gatehouse" / "cursor.yaml").unlink()
         write_json_atomic(path, lambda d: {**d, "mcpServers": {
             k: v for k, v in d["mcpServers"].items() if k != "legacy"}})
         apply_uninstall(build_uninstall_plan(home, env, platform, only="cursor"))
@@ -1148,7 +1149,7 @@ class TestOpusReverifyFixes:
     def test_hand_wired_tollbooth_dir_with_other_name_is_not_stale(self, sandbox):
         home, env, platform = sandbox
         self._add_hand_hooks(home / ".claude" / "settings.json",
-                             f"{BIN} hook {{kind}} -c /home/me/tollbooth/mine.yaml")
+                             f"{BIN} hook {{kind}} -c /home/me/gatehouse/mine.yaml")
         plan = build_uninstall_plan(home, env, platform, only="claude-code")
         assert plan.clients[0].status == "absent" and "by hand" in plan.clients[0].reason
 
@@ -1176,7 +1177,7 @@ class TestAdjudicated:
         plan, _ = init(home, env, platform, only="cursor")
         from gatehouse.tollbooth.config import load_config
 
-        cfg = home / ".config" / "tollbooth" / "cursor.yaml"
+        cfg = home / ".config" / "gatehouse" / "cursor.yaml"
         assert load_config(cfg).servers["typed"].url == "https://b.example/mcp"
 
     def test_cursor_is_labelled_experimental(self, sandbox):
@@ -1204,12 +1205,12 @@ class TestAdjudicated:
         run = FakeRun({
             ("cache", "dir"): f"{cache}\n",
             ("tool", "dir", "--bin"): "/u/bin\n",
-            ("tool", "list"): "mcp-tollbooth v0.4.0\n- tollbooth\nruff v0.6.0\n- ruff\n",
+            ("tool", "list"): "agent-gatehouse v0.4.0\n- tollbooth\nruff v0.6.0\n- ruff\n",
         })
         with pytest.raises(OnboardError, match="newer"):
             resolve_binary(prefix=prefix, env={"UV": "/u/uv"}, version="0.3.0", run=run)
 
-    @pytest.mark.parametrize("listing", ["", "ruff v0.6.0\n- ruff\n", "mcp-tollbooth v0.2.1\n"])
+    @pytest.mark.parametrize("listing", ["", "ruff v0.6.0\n- ruff\n", "agent-gatehouse v0.2.1\n"])
     def test_installs_when_absent_or_older(self, tmp_path, listing):
         cache = tmp_path / "cache"
         prefix = cache / "archive-v0" / "x"
@@ -1221,7 +1222,7 @@ class TestAdjudicated:
         })
         binary, install = resolve_binary(
             prefix=prefix, env={"UV": "/u/uv"}, version="0.4.0", run=run)
-        assert install is not None and install[-1] == "mcp-tollbooth==0.4.0"
+        assert install is not None and install[-1] == "agent-gatehouse==0.4.0"
 
     # Measured: Claude Desktop shipped an official Linux beta (2026-06-30).
     # Detection is existence-gated, so a wrong guess can only mean "not found".

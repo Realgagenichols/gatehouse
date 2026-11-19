@@ -173,9 +173,10 @@ class TestEmitConfig:
         code = run_cli(monkeypatch, "emit-config", "-c", str(good_config))
         assert code == 0
         emitted = json.loads(capsys.readouterr().out)
-        assert set(emitted["mcpServers"]) == {"tollbooth"}
-        assert emitted["mcpServers"]["tollbooth"]["command"].endswith("tollbooth")
-        assert emitted["mcpServers"]["tollbooth"]["args"] == [
+        assert set(emitted["mcpServers"]) == {"gatehouse"}
+        assert emitted["mcpServers"]["gatehouse"]["command"].endswith("gatehouse")
+        assert emitted["mcpServers"]["gatehouse"]["args"] == [
+            "gateway",
             "run",
             "-c",
             str(good_config.resolve()),
@@ -703,7 +704,7 @@ class TestValidateMode:
 
 
 class TestReportCommand:
-    """R18: `tollbooth report` resolves the log, checks integrity, and summarizes."""
+    """R18: `gatehouse report` resolves the log, checks integrity, and summarizes."""
 
     AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
 
@@ -762,7 +763,7 @@ class TestReportCommand:
         # XDG_CONFIG_HOME/tollbooth holds the shared log and the config that
         # produced it; with no flags, report finds both (the digest names it).
         home = tmp_path / "xdg"
-        tb = home / "tollbooth"
+        tb = home / "gatehouse"
         tb.mkdir(parents=True)
         log = tb / "audit.jsonl"
         config_text = (
@@ -834,7 +835,7 @@ class TestReportCommand:
         self, monkeypatch, capsys, tmp_path
     ):
         home = tmp_path / "xdg"
-        tb = home / "tollbooth"
+        tb = home / "gatehouse"
         tb.mkdir(parents=True)
         log, config = self._observe_log(tb)
         config.write_text(
@@ -862,8 +863,8 @@ class TestReportCommand:
         self, monkeypatch, capsys, tmp_path
     ):
         home = tmp_path / "xdg"
-        (home / "tollbooth").mkdir(parents=True)
-        (home / "tollbooth" / "unrelated.yaml").write_text(
+        (home / "gatehouse").mkdir(parents=True)
+        (home / "gatehouse" / "unrelated.yaml").write_text(
             "servers: {}\nmode: observe\n", encoding="utf-8"
         )
         elsewhere = tmp_path / "elsewhere"
@@ -880,7 +881,7 @@ class TestReportCommand:
         import os
 
         home = tmp_path / "xdg"
-        tb = home / "tollbooth"
+        tb = home / "gatehouse"
         tb.mkdir(parents=True)
         log, _ = self._observe_log(tb)
         (tb / "latin1.yaml").write_bytes(b"mode: observe\n# caf\xe9\n")

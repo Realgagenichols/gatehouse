@@ -386,7 +386,7 @@ class HttpUpstream:
         only, with the recovery command, never any token detail (N2)."""
         return UpstreamError(
             f"upstream {self.name!r} requires OAuth authentication "
-            f"({_url_origin(self.config.url)}); run `tollbooth auth login {self.name}`"
+            f"({_url_origin(self.config.url)}); run `gatehouse gateway auth login {self.name}`"
         )
 
     async def list_tools(self) -> list[types.Tool]:

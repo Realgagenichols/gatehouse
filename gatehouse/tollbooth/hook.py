@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from gatehouse.tollbooth.audit import AuditLogger, audit_key_from_env
 from gatehouse.tollbooth.config import (
+    BINARY,
     VIRTUAL_SERVER,
     GatewayConfig,
     _gateway_command,
@@ -152,7 +153,7 @@ def handle_post(event: PostToolUseEvent, pipeline: Pipeline) -> dict | None:
 
 def _fail_closed_output(kind: str, exc: Exception) -> dict:
     # Exception TYPE only: arbitrary errors may echo stdin values (Pattern 11).
-    reason = f"tollbooth: hook failed closed ({type(exc).__name__})"
+    reason = f"gatehouse: hook failed closed ({type(exc).__name__})"
     if kind == "post":
         return _hook_output(kind, {"updatedToolOutput": f"{reason} — result withheld"})
     return _hook_output(
@@ -222,7 +223,7 @@ def parse_hook_command(command: object) -> tuple[str, Path, str] | None:
         return None
     if (
         len(tokens) == 5
-        and Path(tokens[0]).name == "tollbooth"  # someone else's `hook` tool isn't ours
+        and Path(tokens[0]).name == BINARY  # someone else's `hook` tool isn't ours
         and tokens[1] == "hook"
         and tokens[2] in _EVENT_NAMES
         and tokens[3] == "-c"

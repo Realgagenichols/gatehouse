@@ -1,6 +1,8 @@
 [project]
 name = "agent-gatehouse"
-version = "0.1.0"
+# Starts above every merged component (frisk 0.2.0, tollbooth 0.4.0, dlp-guard 0.1.0): reports
+# and audit records stamp this version, and it must not appear to go backwards.
+version = "0.5.0"
 description = "One-install security suite for AI agents: vet MCP servers, firewall tool traffic, guard sensitive reads, audit everything."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -87,4 +89,5 @@ build-backend = "hatchling.build"
 packages = ["gatehouse"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["bench", "tests", "docs/reviews", "tasks"]
+# uv.lock and [tool.uv.workspace] describe the dev workspace (incl. bench/), not a consumer build.
+exclude = ["bench", "tests", "docs/reviews", "tasks", "uv.lock"]

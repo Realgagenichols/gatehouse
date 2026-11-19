@@ -99,7 +99,7 @@ class TestRunMode:
             await upstream.start()
         await upstream.aclose()
         message = str(excinfo.value)
-        assert "tollbooth auth login remote" in message
+        assert "gatehouse gateway auth login remote" in message
         assert fake_oauth_server.base_url in message  # origin only
         assert "/mcp" not in message  # path stripped
         # The full authorize URL (state + PKCE) must not have leaked.

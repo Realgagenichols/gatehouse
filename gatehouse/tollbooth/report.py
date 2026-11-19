@@ -1,4 +1,4 @@
-"""`tollbooth report` (R18): a plain-language summary of an audit log.
+"""`gatehouse report` (R18): a plain-language summary of an audit log.
 
 `summarize` is pure — events in, Summary out — so all counting is testable
 without files. The renderers only format. Audit logs are external input even
@@ -240,7 +240,7 @@ def render_text(
             f"⚠ {summary.malformed} event(s) could not be interpreted and were not counted."
         )
     if summary.calls == 0 and not summary.findings:
-        lines.append("No tool calls recorded yet. Use your agent, then run `tollbooth report`.")
+        lines.append("No tool calls recorded yet. Use your agent, then run `gatehouse report`.")
         return "\n".join(lines) + "\n"
 
     window = f"{_minute_utc(summary.first_ts)} → {_minute_utc(summary.last_ts)} UTC"

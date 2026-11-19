@@ -265,7 +265,7 @@ class DlpRequestInterceptor:
                 rule_name=f"dlp:{names}",
                 # Names the pattern(s), NEVER the matched values (R6, S1).
                 message=(
-                    f"tollbooth: {call.server}/{call.tool} blocked — sensitive data "
+                    f"gatehouse: {call.server}/{call.tool} blocked — sensitive data "
                     f"detected in arguments ({names}). The flagged values were not "
                     "forwarded upstream."
                 ),
@@ -273,7 +273,7 @@ class DlpRequestInterceptor:
         return PolicyResult(
             decision=Decision.ALLOW,
             rule_name=None,
-            message=f"tollbooth: {call.server}/{call.tool} passed DLP.",
+            message=f"gatehouse: {call.server}/{call.tool} passed DLP.",
         )
 
 

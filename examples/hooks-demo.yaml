@@ -1,11 +1,11 @@
-# tollbooth hooks demo config — for exercising the Claude Code hook adapter.
+# gatehouse hooks demo config — for exercising the Claude Code hook adapter.
 #
 # No upstream servers: the hook adapter governs Claude Code's OWN tools (Bash,
 # Edit, ...), so `servers` is empty. Two things to observe live:
 #   1. a denied Bash command  -> PreToolUse returns permissionDecision: deny
 #   2. a secret in tool output -> PostToolUse redacts it via updatedToolOutput
 #
-# Wire it with:  tollbooth emit-config --claude-hooks -c examples/hooks-demo.yaml
+# Wire it with:  gatehouse gateway emit-config --claude-hooks -c examples/hooks-demo.yaml
 
 servers: {}
 

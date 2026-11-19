@@ -57,10 +57,10 @@ class TokenStorageError(Exception):
 
 
 def oauth_storage_dir() -> Path:
-    """`$XDG_DATA_HOME/tollbooth/oauth` (default `~/.local/share/...`)."""
+    """`$XDG_DATA_HOME/gatehouse/oauth` (default `~/.local/share/...`)."""
     base = os.environ.get("XDG_DATA_HOME")
     root = Path(base) if base else Path.home() / ".local" / "share"
-    return root / "tollbooth" / "oauth"
+    return root / "gatehouse" / "oauth"
 
 
 @dataclass

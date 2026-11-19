@@ -574,7 +574,7 @@ async def test_dead_http_upstream_isolated(http_server):
             http_server.stop()
             dead = await client.call_tool("remote_echo", {"text": "x"})
             assert dead.isError is True
-            assert "tollbooth" in dead.content[0].text
+            assert "gatehouse" in dead.content[0].text
             assert origin in dead.content[0].text  # origin echoed, nothing more
             # The stdio sibling is unaffected.
             alive = await client.call_tool("echo_shout", {"text": "hi"})

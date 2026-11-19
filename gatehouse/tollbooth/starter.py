@@ -1,4 +1,4 @@
-"""The starter config `tollbooth init` writes (R17).
+"""The starter config `gatehouse setup` writes (R17).
 
 Rendered as commented YAML — not hidden in code — so the user can see and own
 every rule. The rules are TRIPWIRES for the risky things agents actually do,
@@ -53,7 +53,7 @@ _RULES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         "curl-upload", "require-approval", "Bash", "command",
         # Loopback targets are excluded: posting a fixture to a local dev server
-        # is everyday testing, and a noisy first report gets tollbooth removed.
+        # is everyday testing, and a noisy first report gets gatehouse removed.
         r"^(?!.*\b(localhost|127\.0\.0\.1)\b)"
         r".*\bcurl\b.*(\s(-d|--data(-binary|-raw|-urlencode)?)\s*@|\s-F\s*\S*=@"
         r"|\s(-T|--upload-file)\s)",
@@ -101,11 +101,11 @@ def render_starter_config(*, servers: dict[str, UpstreamConfig], audit_log: Path
         sort_keys=False, default_flow_style=False,
     )
     return (
-        "# tollbooth.yaml — written by `tollbooth init`.\n"
+        "# gatehouse firewall config — written by `gatehouse setup`.\n"
         "#\n"
         "# OBSERVE MODE: every tool call and result is checked and recorded, but\n"
         "# nothing is blocked or redacted. Use your agent for a while, run\n"
-        "# `tollbooth report`, then change `mode: observe` to `mode: enforce`.\n"
+        "# `gatehouse report`, then change `mode: observe` to `mode: enforce`.\n"
         "mode: observe\n"
         "\n"
         + _servers_block(servers)

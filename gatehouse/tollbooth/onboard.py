@@ -1,4 +1,4 @@
-"""`tollbooth init` / `uninstall` (R17, R19): wire installed clients to tollbooth.
+"""`gatehouse setup` / `uninstall` (R17, R19): wire installed clients to tollbooth.
 
 Claude Code is wired with PreToolUse/PostToolUse hooks — they see its built-in
 tools AND every MCP tool — and its `~/.claude.json` is never touched (Claude
@@ -27,8 +27,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from gatehouse import DISTRIBUTION
 from gatehouse.tollbooth.audit import _safe
 from gatehouse.tollbooth.config import (
+    BINARY,
+    GATEWAY_RUN_ARGS,
     UpstreamConfig,
     _gateway_command,
     _route_server_entry,
@@ -37,8 +40,7 @@ from gatehouse.tollbooth.config import (
 from gatehouse.tollbooth.hook import hook_entries, parse_hook_command
 from gatehouse.tollbooth.starter import render_starter_config
 
-GATEWAY_KEY = "tollbooth"
-DISTRIBUTION = "mcp-tollbooth"
+GATEWAY_KEY = BINARY
 
 
 class OnboardError(Exception):
@@ -198,7 +200,7 @@ def write_json_atomic(
                 with contextlib.suppress(OSError):
                     os.unlink(tmp)
     raise OnboardError(
-        f"{path} changed while tollbooth was updating it ({retries} attempts); "
+        f"{path} changed while gatehouse was updating it ({retries} attempts); "
         "close the client and try again"
     )
 
@@ -268,14 +270,14 @@ def resolve_binary(
             # A bare name would depend on the client's PATH (GUI apps have a
             # minimal one) — R17 requires a stable absolute path.
             raise OnboardError(
-                "cannot find an absolute path to the tollbooth binary; install it with "
-                "`uv tool install mcp-tollbooth` and run `tollbooth init` again"
+                "cannot find an absolute path to the gatehouse binary; install it with "
+                f"`uv tool install {DISTRIBUTION}` and run `gatehouse setup` again"
             )
         return binary, None
     if not uv:
-        raise OnboardError("running from the uv cache but `uv` was not found to install tollbooth")
+        raise OnboardError("running from the uv cache but `uv` was not found to install gatehouse")
     if version in ("", "unknown"):
-        raise OnboardError("cannot determine the running tollbooth version to install")
+        raise OnboardError("cannot determine the running gatehouse version to install")
     try:
         out = run(
             [uv, "tool", "dir", "--bin"], capture_output=True, text=True, check=True,
@@ -289,11 +291,11 @@ def resolve_binary(
         # A pinned old `uvx --from mcp-tollbooth==X` would otherwise silently
         # replace the newer tool every client points at (adjudicated D2).
         raise OnboardError(
-            f"tollbooth {installed} is already installed, newer than this {version}; "
-            "run `tollbooth init` with the installed one instead"
+            f"gatehouse {installed} is already installed, newer than this {version}; "
+            "run `gatehouse setup` with the installed one instead"
         )
     install = [uv, "tool", "install", "--compile-bytecode", f"{DISTRIBUTION}=={version}"]
-    return str(bin_dir / "tollbooth"), install
+    return str(bin_dir / BINARY), install
 
 
 def _installed_tool_version(
@@ -355,9 +357,15 @@ def _gateway_target(entry: object) -> tuple[str, Path] | None:
     if not isinstance(entry, dict) or not isinstance(entry.get("args"), list):
         return None
     args = entry["args"]
-    if len(args) == 3 and args[:2] == ["run", "-c"] and isinstance(args[2], str):
+    n = len(GATEWAY_RUN_ARGS)
+    if (
+        len(args) == n + 2
+        and tuple(args[:n]) == GATEWAY_RUN_ARGS
+        and args[n] == "-c"
+        and isinstance(args[n + 1], str)
+    ):
         command = entry.get("command")
-        return (command if isinstance(command, str) else ""), Path(args[2])
+        return (command if isinstance(command, str) else ""), Path(args[n + 1])
     return None
 
 
@@ -388,13 +396,13 @@ def _load_existing(config_path: Path, home: Path):
         return None, f"{where} exists but can't be loaded ({exc}); fix or rename it"
 
 
-_REPAIR = "; to repair, run `tollbooth uninstall`, then `tollbooth init`"
+_REPAIR = "; to repair, run `gatehouse uninstall`, then `gatehouse setup`"
 
 
 def _is_init_style(path: Path, client: str) -> bool:
     """A `<dir>/tollbooth/<client>.yaml` path — what SOME init wrote, possibly
     under a different XDG_CONFIG_HOME. Anything else was wired by hand."""
-    return path.parent.name == "tollbooth" and path.name == f"{client}.yaml"
+    return path.parent.name == BINARY and path.name == f"{client}.yaml"
 
 
 def _not_ours_reason(paths: list[Path], client: str, home: Path) -> str:
@@ -402,8 +410,8 @@ def _not_ours_reason(paths: list[Path], client: str, home: Path) -> str:
     if stale:
         where = ", ".join(sorted({show(p, home) for p in stale}))
         return (
-            f"already wired by an earlier `tollbooth init` to {where} (a different "
-            "XDG_CONFIG_HOME); run `tollbooth uninstall` with that XDG_CONFIG_HOME first"
+            f"already wired by an earlier `gatehouse setup` to {where} (a different "
+            "XDG_CONFIG_HOME); run `gatehouse uninstall` with that XDG_CONFIG_HOME first"
         )
     where = ", ".join(sorted({show(p, home) for p in paths}))
     return f"already wired by hand to {where}; remove those hooks first, or leave it as is"
@@ -414,7 +422,7 @@ def _wiring_problem(binary: str, config_path: Path, home: Path) -> str | None:
     whose config doesn't load fails closed on every tool call; a hook whose
     binary is gone is a silent no-op — neither is "already protected"."""
     if not (os.path.isabs(binary) and os.access(binary, os.X_OK)):
-        return f"the tollbooth binary it runs ({binary}) is missing or not executable"
+        return f"the gatehouse binary it runs ({binary}) is missing or not executable"
     config, why = _load_existing(config_path, home)
     return None if config is not None else why
 
@@ -457,7 +465,7 @@ def _plan_hooks_client(client: Client, config_path: Path, home: Path) -> ClientP
         return ClientPlan(
             client, "refuse",
             f"the hooks block in {show(client.path, home)} isn't the expected shape; "
-            "fix it or wire tollbooth by hand", config_path,
+            "fix it or wire gatehouse by hand", config_path,
         )
     found = _tollbooth_hooks(settings)
     ours = [h for h in found if h[1] == config_path]
@@ -621,7 +629,7 @@ def render_plan(plan: InitPlan) -> str:
     if not plan.clients:
         return "No supported clients found (Claude Code, Claude Desktop, Cursor).\n"
     if plan.install_cmd:
-        lines.append(f"Install tollbooth persistently: {' '.join(plan.install_cmd)}")
+        lines.append(f"Install gatehouse persistently: {' '.join(plan.install_cmd)}")
     for cp in plan.clients:
         name = cp.client.name
         wrapped = ", ".join(_safe(n) for n in cp.wrapped)
@@ -652,7 +660,7 @@ def render_plan(plan: InitPlan) -> str:
     if any(cp.client.name == "cursor" for cp in plan.clients):
         lines.append(
             "Note: Cursor also runs Claude Code's hooks (~/.claude/settings.json). "
-            "tollbooth's Claude Code rules don't recognize Cursor's tool names yet, "
+            "the firewall's Claude Code rules don't recognize Cursor's tool names yet, "
             "so for Cursor count on the gateway only."
         )
     return "\n".join(lines) + "\n"
@@ -690,7 +698,9 @@ def _move_servers(data: dict, plan: ClientPlan, binary: str) -> dict:
     if GATEWAY_KEY in entries:
         raise OnboardError(f"{plan.client.path} gained a {GATEWAY_KEY!r} server meanwhile")
     kept = {k: v for k, v in entries.items() if k not in plan.wrapped}
-    kept[GATEWAY_KEY] = {"command": binary, "args": ["run", "-c", str(plan.config_path)]}
+    kept[GATEWAY_KEY] = {
+        "command": binary, "args": [*GATEWAY_RUN_ARGS, "-c", str(plan.config_path)]
+    }
     return {**data, "mcpServers": kept}
 
 
@@ -707,7 +717,7 @@ def apply_plan(
         try:
             run(plan.install_cmd, check=True)
         except (OSError, subprocess.CalledProcessError) as exc:
-            raise OnboardError(f"installing tollbooth failed ({type(exc).__name__})") from exc
+            raise OnboardError(f"installing gatehouse failed ({type(exc).__name__})") from exc
     messages: list[str] = []
     backups = plan.config_dir / "backups"
     for cp in todo:
@@ -778,7 +788,7 @@ def _ours(command: object, config_dir: Path) -> bool:
 def _outside_reason(paths: list[Path], config_dir: Path, home: Path) -> str:
     where = ", ".join(sorted({show(p, home) for p in paths}))
     return (
-        f"wired to a tollbooth config outside {show(config_dir, home)} ({where}); "
+        f"wired to a gatehouse config outside {show(config_dir, home)} ({where}); "
         "set XDG_CONFIG_HOME back to what it was at init, or remove it by hand"
     )
 
@@ -846,7 +856,7 @@ def build_uninstall_plan(
             )
             if after != data:
                 plans.append(UninstallClientPlan(
-                    client, "remove", "remove tollbooth hooks", leftover_stale=stale, note=note))
+                    client, "remove", "remove gatehouse hooks", leftover_stale=stale, note=note))
             elif stale:  # e.g. XDG_CONFIG_HOME changed since init: say so, loudly
                 plans.append(UninstallClientPlan(
                     client, "refuse", _outside_reason(stale, config_dir, home)))
@@ -924,11 +934,11 @@ def apply_uninstall(plan: UninstallPlan) -> list[str]:
             raise
         if cp.leftover_stale:
             messages.append(
-                f"{cp.client.name}: tollbooth removed, but still wired — "
+                f"{cp.client.name}: gatehouse removed, but still wired — "
                 + _outside_reason(cp.leftover_stale, plan.config_dir, plan.home)
             )
         else:
-            messages.append(f"{cp.client.name}: tollbooth removed")
+            messages.append(f"{cp.client.name}: gatehouse removed")
     if messages:
         messages.append(
             f"Kept your gateway configs and audit log in {show(plan.config_dir, plan.home)} "

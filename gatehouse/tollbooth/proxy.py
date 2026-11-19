@@ -97,7 +97,7 @@ class Gateway:
             await self._refresh_tools()
         route = self._routes.get(name)
         if route is None:
-            return _error_result(f"tollbooth: unknown tool {name!r}.")
+            return _error_result(f"gatehouse: unknown tool {name!r}.")
         server_name, tool_name = route
         call = ToolCall(
             server=server_name, tool=tool_name, args=args, call_id=uuid.uuid4().hex
@@ -110,12 +110,12 @@ class Gateway:
         try:
             result = await self.upstreams[server_name].call_tool(tool_name, args)
         except UpstreamError as exc:
-            return _error_result(f"tollbooth: {exc}")
+            return _error_result(f"gatehouse: {exc}")
         except Exception as exc:
             # Exception TYPE only (input-echo lesson); isolate to this call.
             log.error("call to %s/%s failed: %s", server_name, tool_name, type(exc).__name__)
             return _error_result(
-                f"tollbooth: call to upstream {server_name!r} failed "
+                f"gatehouse: call to upstream {server_name!r} failed "
                 f"({type(exc).__name__})."
             )
 

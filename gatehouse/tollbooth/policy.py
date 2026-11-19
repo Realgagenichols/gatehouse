@@ -135,15 +135,15 @@ def _message(decision: Decision, rule_name: str | None, server: str, tool: str) 
     call = f"{server}/{tool}"
     if decision is Decision.REQUIRE_APPROVAL:
         return (
-            f"tollbooth: {call} requires approval (rule {rule_name!r}). "
+            f"gatehouse: {call} requires approval (rule {rule_name!r}). "
             "To permit this call, add an allow rule for it in tollbooth.yaml "
             "and restart the gateway."
         )
     if decision is Decision.DENY:
         by = f"policy rule {rule_name!r}" if rule_name else "the default policy"
-        return f"tollbooth: {call} denied by {by}."
+        return f"gatehouse: {call} denied by {by}."
     by = f"rule {rule_name!r}" if rule_name else "default policy"
-    return f"tollbooth: {call} allowed by {by}."
+    return f"gatehouse: {call} allowed by {by}."
 
 
 def evaluate(

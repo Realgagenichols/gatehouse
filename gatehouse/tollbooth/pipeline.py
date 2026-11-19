@@ -214,7 +214,7 @@ class Pipeline:
             decision=Decision.ALLOW,
             rule_name=None,
             message=(
-                f"tollbooth: {call.server}/{call.tool} allowed (observe mode; "
+                f"gatehouse: {call.server}/{call.tool} allowed (observe mode; "
                 f"would have been {verdict.decision}{by})."
             ),
             observed=verdict.decision,
@@ -244,7 +244,7 @@ class Pipeline:
                     decision=Decision.DENY,
                     rule_name=None,
                     message=(
-                        f"tollbooth: {call.server}/{call.tool} denied — security check "
+                        f"gatehouse: {call.server}/{call.tool} denied — security check "
                         f"{interceptor.name!r} failed and the gateway is fail-closed."
                     ),
                 ), f"interceptor-failure:{interceptor.name}"
@@ -261,7 +261,7 @@ class Pipeline:
         return PolicyResult(
             decision=Decision.ALLOW,
             rule_name=allowed_by,
-            message=f"tollbooth: {call.server}/{call.tool} allowed.",
+            message=f"gatehouse: {call.server}/{call.tool} allowed.",
         ), reason
 
     def _run_result_chain(
@@ -290,7 +290,7 @@ class Pipeline:
                 # Intentional verdict — honored regardless of fail_open.
                 raise _ResultWithheld(
                     block.reason_id,
-                    f"tollbooth: result of {call.server}/{call.tool} blocked by "
+                    f"gatehouse: result of {call.server}/{call.tool} blocked by "
                     f"security check {interceptor.name!r} ({block.reason_id}).",
                 ) from block
             except _ResultWithheld:
@@ -301,7 +301,7 @@ class Pipeline:
                     continue
                 raise _ResultWithheld(
                     f"interceptor-failure:{interceptor.name}",
-                    f"tollbooth: result of {call.server}/{call.tool} withheld — "
+                    f"gatehouse: result of {call.server}/{call.tool} withheld — "
                     f"security check {interceptor.name!r} failed and the gateway "
                     "is fail-closed.",
                 ) from exc
@@ -396,7 +396,7 @@ class Pipeline:
             )
             return _ResultWithheld(
                 f"withheld:{','.join(ids) or where}",
-                f"tollbooth: result of {call.server}/{call.tool} withheld — "
+                f"gatehouse: result of {call.server}/{call.tool} withheld — "
                 "sensitive data in structured content could not be redacted.",
             )
 

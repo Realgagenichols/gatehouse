@@ -58,6 +58,7 @@ def setup_logging():
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
+        prog="gatehouse classify",
         description="Classify files into a 4-tier data classification policy.",
         epilog=(
             "Classification tiers (highest to lowest):\n"

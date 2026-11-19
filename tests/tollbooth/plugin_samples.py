@@ -23,7 +23,7 @@ class _DenyTool:
             return PolicyResult(
                 decision=Decision.DENY,
                 rule_name="plugin:deny-tool",
-                message=f"tollbooth: {call.server}/{call.tool} denied by deny-tool plugin.",
+                message=f"gatehouse: {call.server}/{call.tool} denied by deny-tool plugin.",
             )
         return PolicyResult(decision=Decision.ALLOW, rule_name=None, message="ok")
 

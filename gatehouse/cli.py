@@ -1,90 +1,95 @@
 """The ``gatehouse`` command: one entry point that routes to the suite's components.
 
 Each verb hands the rest of argv, unchanged, to the component that owns it, so every
-component flag keeps working exactly as documented in ``docs/components/``.
+component flag keeps working as documented in ``docs/components/``. ``main`` always
+returns an exit code; it never lets a component's ``SystemExit`` escape.
+
+Imports of component code are deferred into each route: ``gatehouse hook`` runs as a fresh
+process twice per Claude Code tool call and must not pay for the MCP SDK (SPEC N2).
 """
 
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 
 from gatehouse import __version__
 
 GATEWAY_VERBS = ("run", "validate", "emit-config", "import", "auth")
+GATEWAY_USAGE = f"usage: gatehouse gateway {{{','.join(GATEWAY_VERBS)}}} [args...]"
 
 USAGE = f"""\
 gatehouse {__version__} — security suite for AI agents
 
 usage: gatehouse <command> [args...]
 
-Vet MCP servers before you trust them  (frisk)
+Vet MCP servers before you trust them
   scan <server...>      sandboxed scan of an MCP server's tool definitions
   verify <server...>    re-check a server against its lockfile (rug-pull detection)
 
-Firewall tool traffic  (tollbooth)
+Firewall tool traffic
   gateway {{{",".join(GATEWAY_VERBS)}}}
                         run or manage the MCP security gateway
   audit {{verify,query,replay}}
                         inspect the tamper-evident audit log
   report                summarise what the firewall saw
 
-Guard sensitive reads  (dlpguard)
+Guard sensitive reads
   classify <file...>    classify files the way the read guard would
 
 Internal
-  hook {{pre,post}}       Claude Code hook entry point (written by `gatehouse setup`)
+  hook {{pre,post}}       Claude Code hook entry point
 
 Run `gatehouse <command> --help` for a command's options.
 """
 
 
+def _call(entry: Callable[[], object]) -> int:
+    """Run a component entry point and normalise how it reports its exit status."""
+    try:
+        result = entry()
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        print(code, file=sys.stderr)
+        return 1
+    return result if isinstance(result, int) else 0
+
+
 def _frisk(argv: list[str]) -> int:
     from gatehouse.frisk.cli import main
 
-    return main(argv)
+    return _call(lambda: main(argv))
 
 
-def _tollbooth(argv: list[str]) -> int:
+def _tollbooth(argv: list[str], prog: str = "gatehouse") -> int:
     from gatehouse.tollbooth.main import main
 
-    try:
-        main(argv)
-    except SystemExit as exc:
-        return _exit_code(exc)
-    return 0
+    return _call(lambda: main(argv, prog=prog))
 
 
 def _dlpguard(argv: list[str]) -> int:
     from gatehouse.dlpguard.cli import main
 
-    try:
-        main(argv)
-    except SystemExit as exc:
-        return _exit_code(exc)
-    return 0
-
-
-def _exit_code(exc: SystemExit) -> int:
-    code = exc.code
-    if code is None:
-        return 0
-    if isinstance(code, int):
-        return code
-    print(code, file=sys.stderr)
-    return 1
+    return _call(lambda: main(argv))
 
 
 def _gateway(argv: list[str]) -> int:
-    if not argv or argv[0] in ("-h", "--help"):
-        print(f"usage: gatehouse gateway {{{','.join(GATEWAY_VERBS)}}} [args...]")
-        return 0 if argv else 2
-    if argv[0] not in GATEWAY_VERBS:
-        print(f"gatehouse gateway: unknown command {argv[0]!r}", file=sys.stderr)
+    if argv and argv[0] in ("-h", "--help"):
+        print(GATEWAY_USAGE)
+        return 0
+    if not argv or argv[0] not in GATEWAY_VERBS:
+        print(GATEWAY_USAGE, file=sys.stderr)
+        if argv:
+            print(f"gatehouse gateway: unknown command {argv[0]!r}", file=sys.stderr)
         return 2
-    return _tollbooth(argv)
+    return _tollbooth(argv, prog="gatehouse gateway")
 
 
-ROUTES = {
+ROUTES: dict[str, Callable[[list[str]], int]] = {
     "scan": lambda a: _frisk(["scan", *a]),
     "verify": lambda a: _frisk(["verify", *a]),
     "gateway": _gateway,

@@ -47,12 +47,12 @@ DEFAULT_AUTH_ENV = "FRISK_AUTH_TOKEN"
 EXIT_OPERATIONAL_ERROR = 2
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="frisk",
+        prog=prog,
         description="Vet a third-party MCP server before you trust it.",
     )
-    parser.add_argument("--version", action="version", version=f"frisk {__version__}")
+    parser.add_argument("--version", action="version", version=f"gatehouse {__version__}")
     sub = parser.add_subparsers(dest="command")
 
     for name, help_text in (

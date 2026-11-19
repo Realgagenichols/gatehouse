@@ -115,6 +115,19 @@ than benign flags; shell-quote `{target}`; match SARIF class hints by token, not
 run specimens from its scripts with a scrubbed env and throwaway HOME; and state accurately in
 the README that specimens may *open* files under the scanner-provided HOME.
 
+**R23** tollbooth's PostToolUse output SHALL match the replaced tool's output shape: for MCP
+tools the MCP result shape, for built-in tools the tool's own shape (e.g. Bash
+`{stdout, stderr, interrupted, isImage}`), because Claude Code silently ignores a mismatched
+`updatedToolOutput` (docs/design/claude-code-hooks-facts.md §2). When a shape is unknown the
+hook SHALL fall back to `additionalContext` warning and log the miss, never silently pass.
+- *Given* a Bash result whose stdout carries an AWS key, *then* the hook emits
+  `updatedToolOutput` with the same keys and the key redacted in `stdout`.
+
+**R24** dlpguard SHALL expose `evaluate_read(path) -> ReadVerdict(tier, summary, reasons)`
+for the suite dispatcher, with no session/override state and no writes to the filesystem;
+its log and policy default to `~/.config/gatehouse/` (`GATEHOUSE_DLP_CONFIG` overrides), and
+the test suite SHALL NOT write under the real `$HOME`.
+
 ### M3 — One-command setup
 
 **R30** `gatehouse setup` SHALL detect Claude Code, Claude Desktop and Cursor, print a plan,
@@ -184,9 +197,9 @@ locks, manifest). The suite owns `settings.json` writes; components never write 
 
 ## Milestones
 
-- **M1** Consolidation — R1–R6
-- **M2** Component hardening — R10–R22
-- **M3** One-command setup — R30–R39, N1–N3
+- [x] **M1** Consolidation — R1–R6
+- [ ] **M2** Component hardening — R10–R24
+- [ ] **M3** One-command setup — R30–R39, N1–N3
 
 ## Out of Scope
 

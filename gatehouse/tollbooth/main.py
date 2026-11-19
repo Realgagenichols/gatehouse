@@ -51,20 +51,23 @@ DESCRIPTION = (
 )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="tollbooth", description=DESCRIPTION)
+CONFIG_HELP = "Path to the gateway config (YAML)"
+
+
+def build_parser(prog: str = "gatehouse") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=DESCRIPTION)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_parser = subparsers.add_parser("run", help="Run the gateway (stdio MCP server)")
-    run_parser.add_argument("-c", "--config", required=True, help="Path to tollbooth.yaml")
+    run_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
     validate_parser = subparsers.add_parser("validate", help="Validate a gateway config")
-    validate_parser.add_argument("-c", "--config", required=True, help="Path to tollbooth.yaml")
+    validate_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
     emit_parser = subparsers.add_parser(
         "emit-config", help="Emit the MCP client config pointing at the gateway"
     )
-    emit_parser.add_argument("-c", "--config", required=True, help="Path to tollbooth.yaml")
+    emit_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
     emit_parser.add_argument(
         "--claude-hooks",
         action="store_true",
@@ -80,17 +83,17 @@ def build_parser() -> argparse.ArgumentParser:
             kind, help=f"Handle a {event_name} event (JSON on stdin)"
         )
         kind_parser.add_argument(
-            "-c", "--config", required=True, help="Path to tollbooth.yaml"
+            "-c", "--config", required=True, help=CONFIG_HELP
         )
 
     import_parser = subparsers.add_parser(
-        "import", help="Bootstrap tollbooth.yaml from an existing MCP client config"
+        "import", help="Bootstrap a gateway config from an existing MCP client config"
     )
     import_parser.add_argument(
         "client_config", help="Path to mcp.json / claude_desktop_config.json"
     )
     import_parser.add_argument(
-        "-o", "--output", default="tollbooth.yaml", help="Where to write the gateway config"
+        "-o", "--output", default="gateway.yaml", help="Where to write the gateway config"
     )
 
     audit_parser = subparsers.add_parser(
@@ -130,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for name, help_text in (
         ("init", "Protect your installed agents: Claude Code, Claude Desktop, Cursor"),
-        ("uninstall", "Undo `tollbooth init` (keeps your configs and audit log)"),
+        ("uninstall", "Undo `gatehouse setup` (keeps your configs and audit log)"),
     ):
         onboard_parser = subparsers.add_parser(name, help=help_text)
         onboard_parser.add_argument(
@@ -142,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
         consent.add_argument("--dry-run", action="store_true", help="Only show the plan")
 
     report_parser = subparsers.add_parser(
-        "report", help="Summarize what tollbooth saw — and what it would have stopped"
+        "report", help="Summarize what the firewall saw — and what it would have stopped"
     )
     source = report_parser.add_mutually_exclusive_group()
     source.add_argument("--log", help="Audit JSONL log (default: the shared log `init` writes)")
@@ -158,12 +161,12 @@ def build_parser() -> argparse.ArgumentParser:
         "login", help="Interactively authenticate an OAuth HTTP upstream (browser)"
     )
     login_parser.add_argument("server", help="Server name declared in the config")
-    login_parser.add_argument("-c", "--config", required=True, help="Path to tollbooth.yaml")
+    login_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
     status_parser = auth_sub.add_parser(
         "status", help="Show stored OAuth credential status (never token values)"
     )
-    status_parser.add_argument("-c", "--config", required=True, help="Path to tollbooth.yaml")
+    status_parser.add_argument("-c", "--config", required=True, help=CONFIG_HELP)
 
     logout_parser = auth_sub.add_parser(
         "logout", help="Delete stored OAuth credentials for a server"
@@ -265,7 +268,7 @@ def cmd_run(config_path: str) -> int:
         try:
             anyio.run(_serve, config, audit_stream, audit_key_from_env(), audit_resume)
         except UpstreamError as exc:
-            print(f"tollbooth: {exc}", file=sys.stderr)
+            print(f"gatehouse: {exc}", file=sys.stderr)
             return 1
     return 0
 
@@ -319,7 +322,7 @@ def cmd_audit_verify(log_path: str) -> int:
         head = verify_chain(log_path, key=key)
     except AuditError as exc:
         # Tampered/unreadable log is a finding (exit 1), not a usage error (2).
-        print(f"tollbooth: {exc}", file=sys.stderr)
+        print(f"gatehouse: {exc}", file=sys.stderr)
         return 1
     mode = "hmac-sha256 (keyed)" if key else "sha256 (unkeyed)"
     if head.seq is None:
@@ -349,7 +352,7 @@ def cmd_audit_query(args: argparse.Namespace) -> int:
             until=args.until,
         )
     except AuditError as exc:
-        print(f"tollbooth: {exc}", file=sys.stderr)
+        print(f"gatehouse: {exc}", file=sys.stderr)
         return 1
     for event in matched:
         print(json.dumps(event, ensure_ascii=False))
@@ -360,7 +363,7 @@ def cmd_audit_replay(args: argparse.Namespace) -> int:
     try:
         print(replay_session(args.log, args.session))
     except AuditError as exc:
-        print(f"tollbooth: {exc}", file=sys.stderr)
+        print(f"gatehouse: {exc}", file=sys.stderr)
         return 1
     return 0
 
@@ -433,7 +436,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     log_path = _report_log_path(args)
     if not log_path.exists():
         raise AuditError(
-            f"no audit log at {log_path} — run your agent through tollbooth first"
+            f"no audit log at {log_path} — run your agent through gatehouse first"
         )
     try:
         head = verify_chain(log_path, key=audit_key_from_env())
@@ -504,13 +507,13 @@ def cmd_init(args: argparse.Namespace) -> int:
     except OnboardError as exc:
         for message in getattr(exc, "done", []):
             print(message)  # these clients WERE changed — never hide that
-        print(f"tollbooth: {exc}", file=sys.stderr)
+        print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
     names = ", ".join(cp.client.name for cp in todo)
     print(
         f"\nNext: restart {names} so the change takes effect. Everything runs in "
         "observe mode — nothing is blocked yet.\nUse your agent for a while, then run "
-        "`tollbooth report` to see what tollbooth would have caught."
+        "`gatehouse report` to see what gatehouse would have caught."
     )
     return 1 if refused else 0
 
@@ -536,7 +539,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             return 1 if refused else 0
         if args.dry_run:
             return 0
-        agreed = _consent(args, "Remove tollbooth from these clients?")
+        agreed = _consent(args, "Remove gatehouse from these clients?")
         if not agreed:
             if agreed is False:
                 print("Nothing changed.")
@@ -546,7 +549,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     except OnboardError as exc:
         for message in getattr(exc, "done", []):
             print(message)
-        print(f"tollbooth: {exc}", file=sys.stderr)
+        print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
     print("Restart those clients so the change takes effect.")
     return 1 if refused else 0
@@ -573,15 +576,15 @@ def cmd_auth_login(server: str, config_path: str) -> int:
         anyio.run(perform_login, server, spec.url, spec.auth)
     except OAuthFlowError as exc:
         # OAuthFlowError messages are sanitized (no codes/tokens) — safe to show.
-        print(f"tollbooth: login failed for {server!r}: {exc}", file=sys.stderr)
+        print(f"gatehouse: login failed for {server!r}: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - type only; never echo a raw error
         print(
-            f"tollbooth: login failed for {server!r} ({type(exc).__name__})",
+            f"gatehouse: login failed for {server!r} ({type(exc).__name__})",
             file=sys.stderr,
         )
         return 1
-    print(f"tollbooth: authenticated {server!r}; token stored.")
+    print(f"gatehouse: authenticated {server!r}; token stored.")
     return 0
 
 
@@ -600,7 +603,7 @@ def cmd_auth_status(config_path: str) -> int:
     for name in oauth_servers:
         info = FileTokenStorage(name, strict=False).describe()
         if info is None:
-            print(f"{name}: not authenticated (run `tollbooth auth login {name}`)")
+            print(f"{name}: not authenticated (run `gatehouse gateway auth login {name}`)")
         else:
             refresh = "yes" if info["has_refresh_token"] else "no"
             print(
@@ -615,14 +618,14 @@ def cmd_auth_logout(server: str) -> int:
 
     removed = FileTokenStorage(server, strict=False).delete()
     if removed:
-        print(f"tollbooth: removed stored credentials for {server!r}.")
+        print(f"gatehouse: removed stored credentials for {server!r}.")
     else:
-        print(f"tollbooth: no stored credentials for {server!r}.")
+        print(f"gatehouse: no stored credentials for {server!r}.")
     return 0
 
 
-def main(argv: list[str] | None = None) -> None:
-    parser = build_parser()
+def main(argv: list[str] | None = None, prog: str = "gatehouse") -> None:
+    parser = build_parser(prog)
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -665,7 +668,7 @@ def main(argv: list[str] | None = None) -> None:
             commands = {"run": cmd_run, "validate": cmd_validate}
             code = commands[args.command](args.config)
     except (ConfigError, AuditError) as exc:
-        print(f"tollbooth: {exc}", file=sys.stderr)
+        print(f"gatehouse: {exc}", file=sys.stderr)
         sys.exit(2)
     sys.exit(code)
 

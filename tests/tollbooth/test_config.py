@@ -131,19 +131,19 @@ class TestEmitClientConfig:
     def test_emit_single_tollbooth_entry(self, tmp_path):
         path = write_config(tmp_path, VALID_CONFIG)
         client = emit_client_config(path)
-        assert set(client["mcpServers"]) == {"tollbooth"}
-        entry = client["mcpServers"]["tollbooth"]
-        assert entry["command"].endswith("tollbooth")
-        assert entry["args"] == ["run", "-c", str(path.resolve())]
+        assert set(client["mcpServers"]) == {"gatehouse"}
+        entry = client["mcpServers"]["gatehouse"]
+        assert entry["command"].endswith("gatehouse")
+        assert entry["args"] == ["gateway", "run", "-c", str(path.resolve())]
 
     @pytest.mark.regression
     def test_emitted_command_is_absolute_when_running_from_venv(self, monkeypatch, tmp_path):
         """MCP clients have a minimal PATH: emit the real binary path, not a bare name."""
-        fake_bin = tmp_path / "tollbooth"
+        fake_bin = tmp_path / "gatehouse"
         fake_bin.touch()
         monkeypatch.setattr("sys.argv", [str(fake_bin)])
         path = write_config(tmp_path, VALID_CONFIG)
-        command = emit_client_config(path)["mcpServers"]["tollbooth"]["command"]
+        command = emit_client_config(path)["mcpServers"]["gatehouse"]["command"]
         assert command == str(fake_bin.resolve())
 
 
