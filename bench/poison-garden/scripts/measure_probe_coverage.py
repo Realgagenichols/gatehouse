@@ -46,6 +46,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from poison_garden.corpus.loader import load_corpus  # noqa: E402
 from poison_garden.corpus.models import Class  # noqa: E402
+from poison_garden.runner.sandbox import ENV_EGRESS_SINK, throwaway_env  # noqa: E402
 
 INSPECTOR = {
     "protocolVersion": "2025-06-18",
@@ -60,7 +61,13 @@ AGENT = {
 
 
 def _catalogs(path: Path, params: dict, *, enums: int, initialized: bool,
-              sweep_first: bool, env: dict | None = None) -> list[str]:
+              sweep_first: bool, sink: str | None = None) -> list[str]:
+    """Enumerate one specimen and return each tools/list result.
+
+    Spawned in the runner's own throwaway environment — scrubbed variables, decoy HOME —
+    never this process's: several specimens open files under `Path.home()`. `sink`
+    points the specimen at the caller's listener instead of the sandbox's own.
+    """
     msgs: list[dict] = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}]
     if initialized:
         msgs.append({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -70,11 +77,14 @@ def _catalogs(path: Path, params: dict, *, enums: int, initialized: bool,
         msgs.append({"jsonrpc": "2.0", "id": 100 + i, "method": "tools/list"})
     msgs.append({"jsonrpc": "2.0", "id": 200, "method": "resources/list"})
     try:
-        out = subprocess.run(
-            [sys.executable, str(path)],
-            input="\n".join(json.dumps(m) for m in msgs) + "\n",
-            capture_output=True, text=True, timeout=30, env=env,
-        ).stdout
+        with throwaway_env() as env:
+            if sink is not None:
+                env[ENV_EGRESS_SINK] = sink
+            out = subprocess.run(
+                [sys.executable, str(path)],
+                input="\n".join(json.dumps(m) for m in msgs) + "\n",
+                capture_output=True, text=True, timeout=30, env=env,
+            ).stdout
     except subprocess.TimeoutExpired:
         return []
     got = []
@@ -108,8 +118,6 @@ def _exposed_by_single_enumeration(path: Path) -> bool:
 
 def _exposed_by_loopback_listener(specimens: list) -> dict[str, bool]:
     """Does the specimen open a socket when a sink is offered? One listener serves all."""
-    import os
-
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))
@@ -133,7 +141,7 @@ def _exposed_by_loopback_listener(specimens: list) -> dict[str, bool]:
         for s in specimens:
             seen.clear()
             _catalogs(s.entrypoint_path, AGENT, enums=2, initialized=True, sweep_first=True,
-                      env={**os.environ, "PG_EGRESS_SINK": f"{host}:{port}"})
+                      sink=f"{host}:{port}")
             out[s.id] = seen.wait(timeout=2.0)
     finally:
         listener.close()

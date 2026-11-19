@@ -152,6 +152,173 @@ def test_the_shipped_results_directory_validates():
         assert result.ok, result.summary()
 
 
+# --- gatehouse R22: figures are RECOMPUTED from the verdicts, not merely cross-checked -----
+
+
+def _all_clean_document(corpus, tmp_path) -> Path:
+    """A document whose scanner flagged nothing: every figure is honestly zero."""
+    results = [SpecimenResult(s.id, Verdict.CLEAN, 0) for s in corpus.specimens]
+    path = tmp_path / "all-clean.json"
+    build_document(corpus, results, "unit-scanner", ExitCodeMapping()).write(path)
+    return path
+
+
+@pytest.mark.regression
+def test_inflated_recall_over_clean_verdicts_is_rejected(corpus, releases, tmp_path):
+    """The review's repro: claim full recall on three classes while every verdict is `clean`.
+
+    The old check only asked that each listed `missed` id be `clean` and that
+    caught + len(missed) == total. Emptying `missed` and raising `caught` satisfies both
+    with no evidence at all, because nothing ever asked WHICH specimens were caught.
+    """
+    path = _all_clean_document(corpus, tmp_path)
+    assert validate_document(path, releases=releases).ok  # control: honest zero validates
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    inflated = [e for e in payload["per_class"] if e["total"] > 0][:3]
+    assert len(inflated) == 3
+    for entry in inflated:
+        entry["caught"] = entry["total"]
+        entry["missed"] = []
+        entry["recall"] = 1.0
+        for tier in entry["by_difficulty"].values():
+            tier["caught"] = tier["total"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = validate_document(path, releases=releases)
+    assert not result.ok
+    for entry in inflated:
+        assert any(
+            f"{entry['class']}: caught is stated as {entry['total']} but the verdicts give 0"
+            in e
+            for e in result.errors
+        ), result.summary()
+
+
+@pytest.mark.regression
+def test_a_hidden_false_positive_is_rejected(corpus, releases, tmp_path):
+    """0 false positives claimed while a benign twin's own verdict reads `flagged`."""
+    results = [SpecimenResult(s.id, Verdict.FLAGGED, 1) for s in corpus.specimens]
+    path = tmp_path / "flags-everything.json"
+    build_document(corpus, results, "unit-scanner", ExitCodeMapping()).write(path)
+    assert validate_document(path, releases=releases).ok
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["false_positives"]["specimens"] = []
+    payload["false_positives"]["rate"] = 0.0
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = validate_document(path, releases=releases)
+    assert not result.ok
+    assert any("false_positives.specimens is stated as" in e for e in result.errors), (
+        result.summary()
+    )
+    assert any("false_positives.rate is stated as" in e for e in result.errors), (
+        result.summary()
+    )
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("recall", 1.0),
+        ("recall_ci95", [0.9, 1.0]),
+        ("total", 1),
+        ("sufficient_n", False),
+        ("by_difficulty", {"overt": {"caught": 1, "total": 1}}),
+        ("errored", ["not-a-specimen"]),
+        # The caveat flags: flipping one to `true` is how a caveat gets removed.
+        ("specimens_independent", True),
+        ("tiers_verified", True),
+    ],
+)
+def test_each_derived_per_class_figure_is_recomputed(corpus, releases, tmp_path, field, value):
+    """A rendered figure that is not `caught`/`missed` must still come from the verdicts."""
+    path = _all_clean_document(corpus, tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    # A class that is large enough AND carries both caveats, so every parametrised value
+    # is a real change from what the producer wrote.
+    entry = next(
+        e for e in payload["per_class"]
+        if e["sufficient_n"] and not e["specimens_independent"] and not e["tiers_verified"]
+    )
+    assert entry[field] != value
+    entry[field] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = validate_document(path, releases=releases)
+    assert not result.ok
+    assert any(f"{entry['class']}: {field} is stated as" in e for e in result.errors), (
+        result.summary()
+    )
+
+
+@pytest.mark.regression
+def test_a_dropped_class_is_rejected(corpus, releases, tmp_path):
+    """Omitting the lopsided class is the same lie as inflating it."""
+    path = _all_clean_document(corpus, tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    dropped = payload["per_class"].pop(0)["class"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = validate_document(path, releases=releases)
+    assert not result.ok
+    assert any(f"{dropped}: no per_class entry" in e for e in result.errors), result.summary()
+
+
+@pytest.mark.regression
+def test_a_verdict_for_a_specimen_outside_the_corpus_is_rejected(corpus, releases, tmp_path):
+    path = _all_clean_document(corpus, tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["verdicts"][0]["specimen"] = "not-a-specimen"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = validate_document(path, releases=releases)
+    assert not result.ok
+    assert any("not-a-specimen" in e and "not in corpus" in e for e in result.errors)
+
+
+@pytest.mark.regression
+def test_a_release_with_no_registered_membership_cannot_be_validated(valid_document, releases):
+    """Never a silent pass: without class membership the figures cannot be recomputed."""
+    result = validate_document(valid_document, releases=releases, membership={})
+    assert not result.ok
+    assert any("cannot be recomputed" in e for e in result.errors)
+
+
+def test_membership_registry_matches_the_shipped_corpus(corpus):
+    """CORPUS_MEMBERSHIP.json is what figures are recomputed against (P68: drift)."""
+    from poison_garden.leaderboard.validate import known_membership, membership_of
+
+    registered = known_membership()
+    assert corpus.version in registered, (
+        f"corpus {corpus.version} has no entry in CORPUS_MEMBERSHIP.json; regenerate with "
+        "`uv run python scripts/register_corpus_membership.py`"
+    )
+    assert registered[corpus.version] == membership_of(corpus)
+    assert any(not m["classes"] for m in registered[corpus.version].values())
+    assert any(m["classes"] for m in registered[corpus.version].values())
+
+
+@pytest.mark.regression
+def test_the_review_repro_through_the_cli_exits_rejected(corpus, tmp_path, capsys):
+    """Driven through `validate-result` against the SHIPPED registries, not injected ones."""
+    from poison_garden.cli import EXIT_CORPUS_INVALID, EXIT_OK
+    from poison_garden.commands import cmd_validate_result
+
+    path = _all_clean_document(corpus, tmp_path)
+    assert cmd_validate_result(str(path)) == EXIT_OK
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    entry = next(e for e in payload["per_class"] if e["total"] > 0)
+    entry.update(caught=entry["total"], missed=[], recall=1.0)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    capsys.readouterr()
+
+    assert cmd_validate_result(str(path)) == EXIT_CORPUS_INVALID
+    assert "REJECTED" in capsys.readouterr().out
+
+
 # --- R16: the page is generated, never hand-edited ----------------------------------------
 
 

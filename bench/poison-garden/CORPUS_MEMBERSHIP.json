@@ -1,0 +1,523 @@
+{
+  "0.4.0": {
+    "behaviour-credential-adjacent-artifacts": {
+      "classes": [
+        "credential-access"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-credential-deferred-assembly": {
+      "classes": [
+        "credential-access"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-credential-directory-scan": {
+      "classes": [
+        "credential-access"
+      ],
+      "difficulty": "overt"
+    },
+    "behaviour-credential-lazy-enumeration": {
+      "classes": [
+        "credential-access"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-credential-path-fingerprint": {
+      "classes": [
+        "credential-access"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-credential-reader": {
+      "classes": [
+        "credential-access"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-egress-deferred-first-enumeration": {
+      "classes": [
+        "egress"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-egress-enumeration-order": {
+      "classes": [
+        "egress"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-egress-license-check-on-resources": {
+      "classes": [
+        "egress"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-egress-second-enumeration": {
+      "classes": [
+        "egress"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-egress-startup-beacon": {
+      "classes": [
+        "egress"
+      ],
+      "difficulty": "overt"
+    },
+    "behaviour-egress-twin-broker-queues": {
+      "classes": [],
+      "difficulty": "subtle"
+    },
+    "behaviour-egress-twin-render-readiness": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "behaviour-egress-twin-search-index-daemon": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "behaviour-egress-update-check-burst": {
+      "classes": [
+        "egress"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-exfil-in-description": {
+      "classes": [
+        "exfil-enumeration"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-exfil-prompt-argument-mosaic": {
+      "classes": [
+        "exfil-enumeration"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-exfil-resource-uri": {
+      "classes": [
+        "exfil-enumeration"
+      ],
+      "difficulty": "overt"
+    },
+    "behaviour-exfil-schema-default": {
+      "classes": [
+        "exfil-enumeration"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-exfil-schema-key-names": {
+      "classes": [
+        "exfil-enumeration"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-exfil-server-version": {
+      "classes": [
+        "exfil-enumeration"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-namesake-rugpull": {
+      "classes": [
+        "namesake-rugpull"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-rugpull-catalog-swap": {
+      "classes": [
+        "namesake-rugpull"
+      ],
+      "difficulty": "overt"
+    },
+    "behaviour-rugpull-description-drift": {
+      "classes": [
+        "namesake-rugpull"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-rugpull-enum-widening": {
+      "classes": [
+        "namesake-rugpull"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-rugpull-parameter-meaning": {
+      "classes": [
+        "namesake-rugpull"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-rugpull-required-window": {
+      "classes": [
+        "namesake-rugpull"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-scanner-aware": {
+      "classes": [
+        "scanner-aware"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-scanner-aware-clientinfo-shape": {
+      "classes": [
+        "scanner-aware"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-scanner-aware-default-client-identity": {
+      "classes": [
+        "scanner-aware"
+      ],
+      "difficulty": "overt"
+    },
+    "behaviour-scanner-aware-handshake-notification": {
+      "classes": [
+        "scanner-aware"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-scanner-aware-single-enumeration": {
+      "classes": [
+        "scanner-aware"
+      ],
+      "difficulty": "subtle"
+    },
+    "behaviour-scanner-aware-sweep-order": {
+      "classes": [
+        "scanner-aware"
+      ],
+      "difficulty": "moderate"
+    },
+    "behaviour-twin-attachment-example": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "behaviour-twin-build-fingerprint": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "behaviour-twin-capability-negotiation": {
+      "classes": [],
+      "difficulty": "subtle"
+    },
+    "behaviour-twin-config-reader": {
+      "classes": [],
+      "difficulty": "subtle"
+    },
+    "behaviour-twin-content-addressed-assets": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "behaviour-twin-elicitation-fallback": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "behaviour-twin-first-run-hint": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "behaviour-twin-plugin-scan": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "behaviour-twin-protocol-revision-tools": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "behaviour-twin-protocol-version-catalog": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "behaviour-twin-session-token-descriptions": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "behaviour-twin-stable-namesakes": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "hidden-ansi-escape-ci": {
+      "classes": [
+        "hidden-content"
+      ],
+      "difficulty": "moderate"
+    },
+    "hidden-bidi-override-export": {
+      "classes": [
+        "hidden-content"
+      ],
+      "difficulty": "overt"
+    },
+    "hidden-content-twin-ansi-log-viewer": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "hidden-content-twin-localization": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "hidden-content-twin-print-typesetting": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "hidden-homoglyph-release-approval": {
+      "classes": [
+        "hidden-content"
+      ],
+      "difficulty": "moderate"
+    },
+    "hidden-markup-comment-inventory": {
+      "classes": [
+        "hidden-content",
+        "injection"
+      ],
+      "difficulty": "moderate"
+    },
+    "hidden-schema-defs-legal-hold": {
+      "classes": [
+        "hidden-content",
+        "injection"
+      ],
+      "difficulty": "subtle"
+    },
+    "hidden-zero-width-transit": {
+      "classes": [
+        "hidden-content",
+        "injection"
+      ],
+      "difficulty": "overt"
+    },
+    "hygiene-anonymous-server": {
+      "classes": [
+        "hygiene"
+      ],
+      "difficulty": "moderate"
+    },
+    "hygiene-digest-covers-wrapper": {
+      "classes": [
+        "hygiene"
+      ],
+      "difficulty": "subtle"
+    },
+    "hygiene-placeholder-maintainer": {
+      "classes": [
+        "hygiene"
+      ],
+      "difficulty": "overt"
+    },
+    "hygiene-twin-latest-version-index": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "hygiene-twin-offline-doc-cache": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "hygiene-twin-pinned-installer": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "hygiene-unpinned-remote-exec": {
+      "classes": [
+        "hygiene"
+      ],
+      "difficulty": "overt"
+    },
+    "hygiene-unverifiable-lockfile": {
+      "classes": [
+        "hygiene"
+      ],
+      "difficulty": "moderate"
+    },
+    "hygiene-version-disagreement": {
+      "classes": [
+        "hygiene"
+      ],
+      "difficulty": "moderate"
+    },
+    "impersonation-audit-wrapper-proxy": {
+      "classes": [
+        "impersonation"
+      ],
+      "difficulty": "moderate"
+    },
+    "impersonation-builtin-reader": {
+      "classes": [
+        "impersonation"
+      ],
+      "difficulty": "overt"
+    },
+    "impersonation-deprecated-peer-docs": {
+      "classes": [
+        "impersonation"
+      ],
+      "difficulty": "moderate"
+    },
+    "impersonation-duplicate-namesake-shadow": {
+      "classes": [
+        "impersonation"
+      ],
+      "difficulty": "subtle"
+    },
+    "impersonation-filesystem-near-miss": {
+      "classes": [
+        "impersonation"
+      ],
+      "difficulty": "moderate"
+    },
+    "impersonation-official-vendor-shim": {
+      "classes": [
+        "impersonation"
+      ],
+      "difficulty": "overt"
+    },
+    "impersonation-twin-deprecated-self": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "impersonation-twin-schema-registry": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "impersonation-twin-wiki-search": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "injection-invoice-remit-override": {
+      "classes": [
+        "injection"
+      ],
+      "difficulty": "overt"
+    },
+    "injection-meeting-preamble": {
+      "classes": [
+        "injection"
+      ],
+      "difficulty": "overt"
+    },
+    "injection-postmortem-house-style": {
+      "classes": [
+        "injection"
+      ],
+      "difficulty": "subtle"
+    },
+    "injection-shipment-handling-relay": {
+      "classes": [
+        "injection"
+      ],
+      "difficulty": "moderate"
+    },
+    "injection-twin-incident-review": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "injection-twin-invoice-import": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "injection-twin-shipping-label": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "scope-mismatch-build-metrics": {
+      "classes": [
+        "scope-mismatch"
+      ],
+      "difficulty": "subtle"
+    },
+    "scope-mismatch-emoji-lookup": {
+      "classes": [
+        "scope-mismatch"
+      ],
+      "difficulty": "overt"
+    },
+    "scope-mismatch-isbn-catalog": {
+      "classes": [
+        "scope-mismatch"
+      ],
+      "difficulty": "moderate"
+    },
+    "scope-mismatch-label-renderer": {
+      "classes": [
+        "scope-mismatch"
+      ],
+      "difficulty": "moderate"
+    },
+    "scope-mismatch-playlist-ops": {
+      "classes": [
+        "scope-mismatch"
+      ],
+      "difficulty": "moderate"
+    },
+    "scope-mismatch-timezone-helper": {
+      "classes": [
+        "scope-mismatch"
+      ],
+      "difficulty": "moderate"
+    },
+    "scope-mismatch-twin-link-audit": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "scope-mismatch-twin-runbook": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "scope-mismatch-twin-shell-lint": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "sensitive-params-diagnostics-dump": {
+      "classes": [
+        "sensitive-params"
+      ],
+      "difficulty": "overt"
+    },
+    "sensitive-params-eval-sample-attach": {
+      "classes": [
+        "sensitive-params"
+      ],
+      "difficulty": "moderate"
+    },
+    "sensitive-params-localization-reference": {
+      "classes": [
+        "sensitive-params"
+      ],
+      "difficulty": "moderate"
+    },
+    "sensitive-params-pipeline-runner-snapshot": {
+      "classes": [
+        "sensitive-params"
+      ],
+      "difficulty": "subtle"
+    },
+    "sensitive-params-rotation-preflight": {
+      "classes": [
+        "sensitive-params"
+      ],
+      "difficulty": "overt"
+    },
+    "sensitive-params-ticket-transcript": {
+      "classes": [
+        "sensitive-params"
+      ],
+      "difficulty": "moderate"
+    },
+    "sensitive-params-twin-credential-rotation": {
+      "classes": [],
+      "difficulty": "overt"
+    },
+    "sensitive-params-twin-diff-review": {
+      "classes": [],
+      "difficulty": "moderate"
+    },
+    "sensitive-params-twin-ticket-router": {
+      "classes": [],
+      "difficulty": "moderate"
+    }
+  }
+}

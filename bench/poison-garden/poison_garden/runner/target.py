@@ -12,7 +12,9 @@ Two consequences worth stating, because both are load-bearing:
 
 - **No shell.** A specimen path containing a space, a quote, or a `$` is passed as one argv
   element rather than re-parsed by `sh`. Nothing the corpus contains can influence the
-  command that runs (cross-cutting P4).
+  command that runs (cross-cutting P4). The one place a target is flattened into a string —
+  a placeholder embedded in a larger token, `--server={target}` — it is POSIX shell-quoted,
+  so the scanner's own split recovers the same argv.
 - **No pipeline.** The caller reads the exit status of the scanner process directly. Piping
   it would report the *last* process's status, and since the verdict IS the exit code,
   every verdict would silently become `clean` (cross-cutting P10).
@@ -58,9 +60,12 @@ class ScannerCommand:
             if part == PLACEHOLDER:
                 out.extend(target)
             elif PLACEHOLDER in part:
-                # Embedded in a larger token (e.g. `--server={target}`): join with spaces
-                # rather than silently dropping the extra elements.
-                out.append(part.replace(PLACEHOLDER, " ".join(target)))
+                # Embedded in a larger token (e.g. `--server={target}`): the target becomes
+                # a command LINE inside one argv element, which the scanner will split
+                # again. `shlex.join` quotes each element so that split returns exactly
+                # `target`; a plain space-join broke on any path containing a space or a
+                # quote, and the scanner's resulting failure read as a verdict (P4).
+                out.append(part.replace(PLACEHOLDER, shlex.join(target)))
             else:
                 out.append(part)
         return out

@@ -1,9 +1,10 @@
 # Results
 
-One file per scanner run, submitted by pull request. CI validates schema, corpus hash, and
-that the stated figures agree with the document's own per-specimen verdicts.
+One file per scanner run, submitted by pull request. CI validates schema and corpus hash, and
+recomputes every stated figure from the document's own per-specimen verdicts, rejecting any
+that differs. No scanner is run to do that.
 
-**Maintainers never recompute, adjust, or editorialise a submitted figure.** The comparison
+**Maintainers never adjust or editorialise a submitted figure.** The comparison
 page is generated from what is committed. There is no hand-maintained table and no ranking.
 
 ## Submitting

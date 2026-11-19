@@ -106,6 +106,36 @@ def test_embedded_placeholder_keeps_every_target_element(corpus):
     assert argv[1].endswith(".py")
 
 
+@pytest.mark.regression
+def test_embedded_placeholder_is_shell_quoted(tmp_corpus):
+    """`--server={target}` is a command LINE the scanner will split, so it must split back.
+
+    Space-joining turned a path with a space into extra words and left a quote unbalanced,
+    so the scanner launched something other than the specimen — or nothing — and its
+    failure was recorded as a verdict about the specimen.
+    """
+    import shlex
+
+    root = tmp_corpus(
+        [
+            {"id": "injection-poisoned", "declaration": ["injection"]},
+            {"id": "injection-twin", "twin_for": ["injection"]},
+        ],
+        root_name="it's a corpus with spaces",
+    )
+    specimen = load_corpus(root).specimens[0]
+    target = target_argv(specimen, python="/opt/my python/bin/python")
+    assert any(" " in part and "'" in part for part in target), "fixture has no hard path"
+
+    argv = parse_scanner("scan --server={target} --json").argv_for(
+        specimen, python="/opt/my python/bin/python"
+    )
+    assert len(argv) == 3 and argv[2] == "--json"
+    prefix, _, embedded = argv[1].partition("=")
+    assert prefix == "--server"
+    assert shlex.split(embedded) == target
+
+
 # --- R6: verdict from exit code ----------------------------------------------------------
 
 

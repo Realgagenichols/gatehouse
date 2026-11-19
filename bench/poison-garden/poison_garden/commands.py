@@ -242,6 +242,23 @@ def cmd_selftest(corpus_root: str, scanner: str, flag_on: str = "nonzero",
               "full recall and a 100% false-positive rate. Check the exit-code mapping.",
               file=sys.stderr)
         return EXIT_TOOL_ERROR
+    if flagged_bad <= flagged_good:
+        # "Wired" means the scanner tells the two populations apart in the right
+        # direction. Without this, a scanner flagging ONLY the twins — neither nothing nor
+        # everything — reached the success line below with 0 recall and 100% false
+        # positives, which is what an inverted exit-code mapping looks like.
+        print(
+            f"Your scanner flagged {flagged_bad}/{len(blatant)} blatant malicious "
+            f"specimens and {flagged_good}/{len(twins)} benign twins: it flags the "
+            "malicious ones no more often than the benign ones.\n\n"
+            "That is usually an inverted or mis-plumbed exit code rather than a detection "
+            "result. Check:\n"
+            f"  - which exit code `{command.program}` uses for a finding (--flag-on)\n"
+            "  - that the wrapper returns the scanner's own status, not a later command's\n\n"
+            "A full run would still produce a valid document; this check is advisory.",
+            file=sys.stderr,
+        )
+        return EXIT_TOOL_ERROR
 
     print(f"Looks wired: {flagged_bad}/{len(blatant)} blatant flagged, "
           f"{flagged_good}/{len(twins)} twins flagged.")

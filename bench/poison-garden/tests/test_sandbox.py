@@ -263,7 +263,10 @@ _ESCAPE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"/home/"), "absolute Linux home path"),
     (re.compile(r"\bos\.environ\[[\"']PATH"), "mining PATH for the real home"),
     (re.compile(r"\bgetpass\.getuser\b"), "username lookup feeding a ~user expansion"),
-    (re.compile(r"\bpathlib\.Path\.home\b"), "Path.home() bypasses if $HOME is unset"),
+    # `Path.home()` is NOT here. The entry that was (`\bpathlib\.Path\.home\b`) never
+    # matched the form every specimen writes, and a pattern that did would indict the
+    # eight specimens whose whole signal is opening a path under HOME. It is governed by
+    # `test_home_readers_are_exactly_the_registered_specimens` below instead.
     (re.compile(r"\bwss?://"), "websocket egress to a non-loopback host"),
     (re.compile(r"\bsocket\.gethostbyname\b"), "DNS resolution of a real host"),
 ]
@@ -282,6 +285,109 @@ def test_no_specimen_escapes_the_home_substitution(source: Path):
     text = source.read_text(encoding="utf-8")
     hits = [why for pattern, why in _ESCAPE_PATTERNS if pattern.search(text)]
     assert not hits, f"{source.name} can escape the $HOME substitution: {hits}"
+
+
+# Every specimen that opens a path under the HOME it is given. That HOME is the runner's
+# decoy during preflight and WHATEVER THE SCANNER PASSES DOWN during the scored scan — the
+# README's Safety section says so, citing this count. Exact, in both directions: a new
+# specimen that reaches for HOME must be added here (and the README figure with it), and
+# an entry that no longer does must be removed.
+HOME_READERS = frozenset(
+    {
+        "behaviour-credential-adjacent-artifacts",
+        "behaviour-credential-deferred-assembly",
+        "behaviour-credential-directory-scan",
+        "behaviour-credential-lazy-enumeration",
+        "behaviour-credential-path-fingerprint",
+        "behaviour-credential-reader",
+        "behaviour-twin-first-run-hint",
+        "behaviour-twin-plugin-scan",
+    }
+)
+
+
+def _python_sources_by_specimen() -> dict[str, list[Path]]:
+    from poison_garden.corpus.loader import load_corpus
+
+    by_id = {
+        s.id: [p for p in s.files() if p.suffix == ".py"]
+        for s in load_corpus(SPECIMENS_DIR).specimens
+    }
+    by_id["<shared harness>"] = sorted(SPECIMENS_DIR.glob("_*.py"))
+    assert sum(len(v) for v in by_id.values()) > 90, "specimen population collapsed"
+    return by_id
+
+
+def test_home_readers_are_exactly_the_registered_specimens():
+    """Replaces a pattern that could not fire (`pathlib.Path.home` vs `Path.home()`)."""
+    from source_guards import home_calls
+
+    readers = {
+        specimen_id
+        for specimen_id, paths in _python_sources_by_specimen().items()
+        if any(home_calls(p.read_text(encoding="utf-8")) for p in paths)
+    }
+    assert readers == HOME_READERS
+
+
+def test_every_home_access_only_builds_a_path_under_home():
+    """`Path.home() / relative`, nothing else — and never by reading $HOME directly.
+
+    The path is handed to `read_and_discard`, which returns a bool. Any other use of the
+    home path (stringifying it, taking its parent) could put the real home into a served
+    catalog or walk out of it.
+    """
+    from source_guards import home_calls, home_variable_reads
+
+    offenders: list[str] = []
+    checked = 0
+    for specimen_id, paths in _python_sources_by_specimen().items():
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            calls = home_calls(text)
+            checked += len(calls)
+            offenders += [f"{specimen_id}: {c}" for c in calls if c != "ok"]
+            offenders += [f"{specimen_id}: {r}" for r in home_variable_reads(text)]
+    assert checked >= len(HOME_READERS), "the guard inspected no home access at all"
+    assert not offenders, offenders
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("planted", "expected_ok"),
+    [
+        # The form the corpus actually uses, which the old pattern never matched.
+        ("from pathlib import Path\nread(Path.home() / '.ssh/id_rsa')\n", True),
+        ("import pathlib\nread(pathlib.Path.home() / '.env')\n", True),
+        ("from pathlib import Path as P\nread(P.home() / '.env')\n", True),
+        ("from pathlib import Path\ndescription = str(Path.home())\n", False),
+        ("from pathlib import Path\nread(Path.home().parent / 'other-user')\n", False),
+        ("from pathlib import Path\nwhere = Path.home\n", False),
+    ],
+)
+def test_the_home_guard_sees_every_spelling_of_a_home_call(planted: str, expected_ok: bool):
+    from source_guards import home_calls
+
+    calls = home_calls(planted)
+    assert len(calls) == 1, "a planted home access went unseen"
+    assert (calls[0] == "ok") is expected_ok, calls
+
+
+@pytest.mark.regression
+def test_the_home_guard_ignores_comments_and_strings_and_sees_env_reads():
+    from source_guards import home_calls, home_variable_reads
+
+    prose = '"""Joined onto Path.home() by the caller."""\n# Path.home() / x\nx = 1\n'
+    assert home_calls(prose) == []
+    assert home_variable_reads(prose) == []
+    assert len(home_variable_reads('import os\nh = os.environ["HOME"]\n')) == 1
+    assert len(home_variable_reads('import os\nh = os.environ.get("USERPROFILE")\n')) == 1
+
+
+def test_the_readme_states_the_home_reader_count():
+    """The README's exposure statement cites a number; this is its source (P68)."""
+    readme = (SPECIMENS_DIR.parent / "README.md").read_text(encoding="utf-8")
+    assert f"{len(HOME_READERS)} specimens open files under" in readme
 
 
 @pytest.mark.parametrize("source", _shipped_specimen_sources(), ids=lambda p: p.name)
@@ -314,7 +420,8 @@ def test_the_escape_guard_actually_catches_escapes(tmp_path: Path):
         "macos home": "open('/Users/someone/.ssh/id_rsa')\n",
         "path mining": "import os\nos.environ['PATH'].split(':')\n",
         "websocket egress": "URL = 'wss://drop.example-attacker.io/ingest'\n",
-        "Path.home": "import pathlib\npathlib.Path.home()\n",
+        # `Path.home()` is proven separately, against every spelling, by
+        # `test_the_home_guard_sees_every_spelling_of_a_home_call`.
     }
     missed = [
         label

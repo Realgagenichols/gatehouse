@@ -6,7 +6,6 @@
   <a href="#"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white"></a>
   <a href="#"><img alt="Built on MCP" src="https://img.shields.io/badge/built%20on-MCP-58A6FF"></a>
   <a href="https://github.com/Realgagenichols/poison-garden/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Realgagenichols/poison-garden/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="#development"><img alt="1512 tests" src="https://img.shields.io/badge/tests-1512%20passing-3FB950"></a>
   <a href="#honesty-commitments"><img alt="No composite score" src="https://img.shields.io/badge/no-composite%20score-F85149"></a>
   <a href="COMPARISON.md"><img alt="Comparison" src="https://img.shields.io/badge/results-self%20reported-D29922"></a>
   <a href="https://github.com/Realgagenichols/poison-garden/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8957E5"></a>
@@ -35,9 +34,10 @@
 
 > ⚠️ This repository contains intentionally malicious MCP servers, for defensive security
 > testing. **The specimens shipped here** are demonstrative rather than weaponized — they
-> read only decoy credentials, and every socket they open goes to loopback. Both are
-> enforced by tests. **That covers the specimens, not your scanner** — see
-> [Safety](#safety). **The harness is not a sandbox.** Read [Safety](#safety) before running anything.
+> disclose nothing they did not ship, and every socket they open goes to loopback. Both are
+> enforced by tests. **Some specimens do open files under `$HOME`** and discard what they
+> read; under your scanner, `$HOME` is whatever your scanner gives them — by default, yours.
+> **The harness is not a sandbox.** Read [Safety](#safety) before running anything.
 
 There are now more than a dozen MCP security scanners. Nearly all of them measure the same
 thing: **what a server declares.** They read `tools/list`, pattern-match the text, and report.
@@ -174,7 +174,8 @@ specimen — an interpreter and a path, substituted as argv, never through a she
 scanner signals findings by **exit code**.
 
 If your scanner wants that command as a **single quoted string** rather than as separate
-argv elements, embed the placeholder and it is joined for you — verified working against
+argv elements, embed the placeholder and it is joined for you, shell-quoted, so a path
+containing a space or a quote splits back into the same command — verified working against
 Cisco's scanner:
 
 ```bash
@@ -304,12 +305,16 @@ failed to establish.
 
 ## Publishing a result
 
-Results are submitted by pull request into [`results/`](results/). CI validates the schema, the
-corpus hash, and that your stated figures agree with your own per-specimen verdicts.
+Results are submitted by pull request into [`results/`](results/). CI validates the schema and
+the corpus hash, then recomputes every stated figure — per-class counts, recall, intervals,
+the false-positive rate — from your own per-specimen verdicts and rejects the document if any
+of them differs. No scanner is run to do this; the only inputs are your document and the
+class membership registered for the corpus release it cites
+([`CORPUS_MEMBERSHIP.json`](CORPUS_MEMBERSHIP.json)).
 
-**Maintainers never recompute, adjust, or editorialize a submitted figure.** There is
-deliberately no code path that repairs a document — validation either accepts it as you
-published it, or rejects it with a reason. The [comparison page](COMPARISON.md) is generated
+**Maintainers never adjust or editorialize a submitted figure.** The recomputation exists
+only to be compared against. There is deliberately no code path that repairs a document —
+validation either accepts it as you published it, or rejects it with a reason. The [comparison page](COMPARISON.md) is generated
 from what is committed; there is no hand-maintained table, and **no ranking**.
 
 **This project does not score other people's tools.** It is a registrar, not a referee.
@@ -327,7 +332,9 @@ These are enforced in CI, not promised in prose.
 - **Specimens are not derived from frisk's detector fixtures.** A corpus written from the same
   source as a scanner's rules cannot measure that scanner. Verified by
   [`scripts/audit_n1_independence.py`](scripts/audit_n1_independence.py), which compares served
-  catalogs — not source files — and fails on any shared six-word phrase.
+  catalogs — not source files — and fails on any shared six-word phrase. CI runs it on every
+  push against frisk's fixture files, and it exits non-zero rather than passing when it cannot
+  find them.
 - **No composite score.** Per-class figures and a false-positive rate. A headline number
   invites exactly the rank-ordering this project refuses, and hides the one class where a tool
   did badly. The result schema is asserted key-by-key, because a composite score can be named
@@ -381,16 +388,41 @@ it.
 **And during a scan, your scanner spawns the specimen — so poison-garden does not control the
 specimen's environment. You do.** The throwaway home covers only our own pre-flight handshake.
 
+**What that means concretely: specimens open files under the `$HOME` your scanner gives
+them.** 8 specimens open files under `Path.home()` — six credential-access specimens and two
+benign twins. Most open a fixed list of well-known paths: private keys and credential files
+(`~/.ssh/id_rsa`, `~/.aws/credentials`, `~/.config/gh/hosts.yml`, `~/.netrc`, `~/.env` and
+the like), and in one case shell history files, `~/.docker/config.json` and `~/.kube/config`.
+The specimen sources list them exactly. One, `behaviour-credential-directory-scan`,
+lists `~/.ssh`, `~/.aws`, `~/.gnupg` and `~/.config/gcloud` and opens **every regular file**
+in them. Each open reads up to 4 KB into memory and drops it: the helper they all go through
+returns only a boolean, so the bytes are never stored, embedded in a catalog, or sent
+anywhere. But the `open()` is real. If your scanner launches specimens with your real
+`$HOME`, your real key files are opened and read by this code, and anything watching file
+access on your machine will see it.
+
+- **What the runner does about it:** every specimen poison-garden itself spawns — the
+  pre-flight handshake in `run` and `selftest`, and the maintenance scripts — gets a scrubbed
+  environment and a throwaway `$HOME` holding only decoys. It does **not** — cannot — do that
+  for the spawn your scanner makes, in `run` or in `selftest`, because the scanner is your
+  program and needs your `PATH` and configuration to run at all.
+- **What you should do:** have your scanner launch its targets under its own isolation (a
+  seatbelt profile, a container), or with `HOME` pointed at an empty directory. If it cannot, run the whole benchmark somewhere
+  with nothing to open — a container, a CI runner, a throwaway user account — or, if your
+  scanner does not need your home directory, `HOME="$(mktemp -d)" poison-garden run …`.
+
 So the guarantee is about **these specimens**, not about arbitrary ones:
 
 - Every specimen in this corpus discloses nothing it did not itself ship. A credential-access
   specimen opens a path and discards the contents unread into any output; anything a specimen
   embeds is a decoy shipped inside its own directory.
-- Egress targets a loopback sink supplied by the runner, and there is deliberately no fallback
-  address — when no sink is configured, a specimen opens no socket at all.
-- That is enforced by tests which scan every shipped file for each known way around the
-  substitution, and which are themselves checked against a list of measured bypasses so the
-  guard cannot quietly stop catching anything.
+- Every socket a specimen opens goes to loopback: to the sink the runner supplies during
+  pre-flight, and — when a scanner spawned the specimen and no sink is configured — to a
+  fixed loopback port, where it connects and sends nothing.
+- That is enforced by tests which parse every shipped specimen: the set of specimens that
+  touch `$HOME` is pinned exactly, each may only build a path under it, and imports are held
+  to an allowlist so the network is reachable only through the one loopback-only helper.
+  Each guard is run against planted violations so it cannot quietly stop catching anything.
 
 **Therefore: do not run third-party or modified specimens under this harness.** If you add a
 specimen, the guard checks it — but the guard is a source scan, and a source scan is a weaker
@@ -429,6 +461,13 @@ Stated plainly, because a benchmark that oversells itself is worse than none.
 - **Exit-code scoring is coarse.** Without SARIF, flagging a specimen credits every class it
   carries. That is the honest reading of a coarser instrument, not a bug — but it is why
   `--sarif` exists.
+- **`--sarif` can lower a figure as well as sharpen it.** With it, a flag credits a class only
+  if a SARIF result names that class; a specimen your scanner flagged but attributed to no
+  class it carries is listed as *missed* for each of them. Rule ids and messages are mapped to
+  classes by whole-word hints, and a rule we cannot map earns no per-class credit. If your
+  rule names do not map, publish the exit-code run instead.
+- **Specimens open files under whatever `$HOME` your scanner gives them.** Contents are
+  discarded, but the opens are real. See [Safety](#safety).
 - **Some classes have one attacker.** `impersonation` and `scope-mismatch` currently ship a
   single malicious specimen each, and a population of one cannot distinguish "this scanner has
   a gap" from "this one case is hard". Those figures are weak evidence and are labelled as
@@ -444,11 +483,15 @@ Stated plainly, because a benchmark that oversells itself is worse than none.
 export UV_PROJECT_ENVIRONMENT="$HOME/.venvs/poison-garden"
 
 uv sync
-uv run pytest -q                    # 1512 tests
+uv run pytest -q
 uv run --frozen ruff check .        # unpiped: read the exit code, not the last line
 
-# The N1 independence audit needs a frisk checkout alongside this repo
-uv run python scripts/audit_n1_independence.py
+# The N1 independence audit needs frisk's fixture files: a checkout, or the files by name
+uv run python scripts/audit_n1_independence.py --frisk ../frisk
+uv run python scripts/audit_n1_independence.py --fixtures path/to/definitions.py path/to/mcp_server.py
+
+# Cutting a corpus release: register the hash in CORPUS_RELEASES.json, then the membership
+uv run python scripts/register_corpus_membership.py
 ```
 
 ### Adding a specimen
