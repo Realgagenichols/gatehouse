@@ -134,7 +134,10 @@ def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> d
     if worst is None or _SEVERITY.get(fw_decision, -1) >= _SEVERITY[worst.decision]:
         return firewall  # the firewall's own answer is at least as severe: keep its wording
     reasons = [v.reason for v in ours if v.decision == worst.decision]
-    return _decision_output(worst.decision, " ".join(reasons))
+    output = _decision_output(worst.decision, " ".join(reasons))
+    if isinstance(firewall, dict) and isinstance(firewall.get("systemMessage"), str):
+        output["systemMessage"] = firewall["systemMessage"]  # e.g. observe-mode health notice
+    return output
 
 
 def run_post(config_path: str, raw: str) -> dict | None:

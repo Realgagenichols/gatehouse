@@ -88,12 +88,13 @@ SHALL NOT deny tool calls in observe mode; in enforce mode the hook SHALL recove
 `audit verify` SHALL report the corruption.
 
 **R17** In enforce mode, references to secrets (`os.environ[…]`, `${VAR}`, `process.env.X`,
-`getenv(…)`) SHALL NOT be treated as secret values, and PII-only findings (phone, email) in
+`getenv(…)`) SHALL NOT be treated as secret values, and PII-only findings (phone) in
 `Write`/`Edit` content SHALL NOT deny by default.
 
 **R18** Hook latency SHALL NOT grow with audit-log size: the chain head SHALL be read from the
 tail of the log (or a sidecar), not by scanning the whole file.
 - *Given* a 200k-event log, *then* a hook call's audit step reads O(1) bytes from the log head.
+  (A log written before the per-session index adds one extra `session-start` per live session.)
 
 **R19** dlpguard SHALL: detect JSON-quoted secrets, `ghp_`/`sk-ant-`/`sk-` tokens, netrc
 passwords and ENCRYPTED/PGP private-key headers; resolve symlinks before filename rules;
