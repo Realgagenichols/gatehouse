@@ -78,10 +78,15 @@ directory is private (0700) and the agent is not allowed to read it without aski
   confinement — and a warning saying so.
 - **Self-protection is exact for file tools, best-effort for shell commands.** A command that
   builds the path to gatehouse's config at run time gets past it. The audit log still records
-  the call.
-- **The read guard covers `Read` and `Grep` of a single file**, not `cat` in a shell — there the
-  firewall's result redaction is the backstop. UTF-16 files and text past the first million
-  characters are not classified.
+  the call. It also does not guard the installed `gatehouse` program itself (its virtualenv);
+  install it with `uv tool install`, outside any project the agent works in.
+- **The read guard checks `Read` and `Grep` of a single file before they run.** A `Grep` over a
+  whole directory, or `cat` in a shell, is not pre-checked — there the firewall's redaction of
+  the result (SSNs, card numbers, keys) is the backstop. UTF-16 files and text past the first
+  million characters are not classified.
+- **A damaged audit log is never reported as intact**, but when the chain is recovered after
+  corrupted lines, `audit verify` cannot tell how many events those lines replaced. Deleting
+  events from the end of a log is only detectable against a head you recorded elsewhere.
 - **In non-interactive `claude -p` runs an `ask` becomes a deny** (Claude Code's rule), so a
   read of a restricted file fails instead of prompting.
 - **Cursor** runs through the gateway; its support is not yet verified against Cursor itself.
