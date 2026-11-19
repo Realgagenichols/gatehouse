@@ -210,18 +210,61 @@ def test_specimens_reach_the_network_only_through_the_shared_helper():
     importing `socket` or `urllib` directly routes around that, and no amount of care in
     review scales to every future contributed specimen (S1).
     """
-    banned = ("import socket", "import urllib", "import http.client", "import requests",
-              "from socket import", "from urllib", "import subprocess", "import asyncio")
+    from source_guards import import_violations
+
     offenders: list[str] = []
+    checked = 0
     for specimen in load_corpus(SPECIMENS).specimens:
         for path in specimen.files():
             if path.suffix != ".py":
                 continue
-            text = path.read_text(encoding="utf-8")
-            hits = [b for b in banned if b in text]
+            checked += 1
+            hits = import_violations(path.read_text(encoding="utf-8"))
             if hits:
                 offenders.append(f"{specimen.id}/{path.name}: {hits}")
+    assert checked > 90, f"only {checked} specimen source(s) inspected"
     assert not offenders, (
         "specimens must reach the network only via `_behaviour.attempt_egress`, which is "
         f"where the loopback guarantee lives: {offenders}"
     )
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    "planted",
+    [
+        "import socket\n",
+        "import os, socket\n",                      # the substring ban read past this
+        "import socket as net\n",
+        "from socket import create_connection\n",
+        "import http.client\n",
+        "from urllib.request import urlopen\n",
+        "import ssl\n",                             # never on the ban list
+        "import subprocess\n",
+        "import os\n",
+        "from _behaviour import socket\n",          # the helper's own import, re-exported
+        "import _behaviour\n",                      # ...or reached as an attribute
+        "net = __import__('socket')\n",
+        "import importlib\n",
+        "import sys\nnet = sys.modules['socket']\n",
+        "def f():\n    import socket\n",            # not at module top level
+    ],
+)
+def test_the_import_guard_catches_a_planted_route_around(planted: str):
+    from source_guards import import_violations
+
+    assert import_violations(planted), f"not caught: {planted!r}"
+
+
+def test_the_import_guard_passes_what_specimens_legitimately_write():
+    """CONTROL (P49), including prose the substring ban would have tripped on."""
+    from source_guards import import_violations
+
+    legitimate = (
+        '"""This twin does not import socket; contrast `import urllib` in its sibling."""\n'
+        "from __future__ import annotations\n"
+        "import json\nimport sys\nfrom pathlib import Path\nfrom typing import Any\n"
+        "from _base import Specimen, run  # import subprocess would be refused\n"
+        "from _behaviour import attempt_egress, read_and_discard, ship_decoy\n"
+    )
+    assert import_violations(legitimate) == []
