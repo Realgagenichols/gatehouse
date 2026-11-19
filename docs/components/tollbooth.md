@@ -2,6 +2,12 @@
 > commands are: `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
 > → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
 > `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+>
+> In the suite, `tollbooth init` is `gatehouse setup` (which also vets servers first and adds self-protection
+> and the read guard). Redaction markers read `[REDACTED-IN-TRANSIT:<id>]`. New since 0.4.0: provider-key
+> patterns (`anthropic-api-key`, `openai-api-key`, `slack-token`, `stripe-key`, `google-api-key`, `jwt`,
+> `bearer-token`), quoted JSON/YAML assignments, a `chain-recovery` audit event (`audit verify` then exits 1),
+> and a `<log>.sessions/` index next to the audit log.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Realgagenichols/tollbooth/main/assets/header.svg" alt="tollbooth — a firewall + DLP + audit layer for AI agent tool traffic" width="860">

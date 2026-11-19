@@ -2,6 +2,10 @@
 > commands are: `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
 > → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
 > `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+>
+> New since 0.2.0: pagination is followed (cap 100 pages per list → HIGH finding), the lock covers
+> `serverInfo`, `scan --config` writes a per-server lock checked by `verify --config`, and
+> `gatehouse scan|verify --all` cover every server of every detected agent.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Realgagenichols/frisk/main/assets/header.svg" alt="frisk — vet a third-party MCP server before you trust it" width="860">

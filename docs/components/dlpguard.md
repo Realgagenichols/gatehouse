@@ -2,6 +2,11 @@
 > commands are: `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
 > → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
 > `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+>
+> In the suite, dlpguard is the **read guard** inside `gatehouse hook pre`: it no longer installs as a
+> Claude Code plugin, no longer writes or trusts xattr tags (`--tag/--show-tags/--clear-tags` are gone),
+> and a Restricted read now *asks* you instead of block-then-allow. Its policy lives at
+> `~/.config/gatehouse/dlp-policy.toml`. Sections below that describe the plugin, xattrs or overrides are historical.
 
 <div align="center">
 
