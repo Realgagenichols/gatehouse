@@ -962,7 +962,9 @@ class TestPathologicalLines:
             verify_chain(log)
         with pytest.raises(AuditError, match="line 2"):
             query_events(log)
-        with pytest.raises(AuditError, match="line 2"):
+        # The tail is read from the end of the file (suite R18), so it names
+        # the last line rather than counting lines to number it.
+        with pytest.raises(AuditError, match="last line"):
             tail_state(log)
         events, unparsed = read_events_tolerant(log)
         assert (len(events), unparsed) == (1, 1)

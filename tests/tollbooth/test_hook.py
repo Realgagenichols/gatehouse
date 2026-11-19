@@ -264,7 +264,8 @@ class TestFailClosed:
         stdout = io.StringIO()
         assert run_hook("post", str(config), io.StringIO("{not json"), stdout) == 0
         out = json.loads(stdout.getvalue())
-        assert "failed closed" in out["hookSpecificOutput"]["updatedToolOutput"]
+        # No response to take a shape from (suite R23): warn next to the result.
+        assert "failed closed" in out["hookSpecificOutput"]["additionalContext"]
 
     def test_broken_config_fails_closed_not_open(self, tmp_path):
         config = tmp_path / "tollbooth.yaml"
@@ -307,17 +308,17 @@ class TestPostPathStructuredLeaves:
     def test_pan_as_json_number_withholds(self, hook_config):
         config, _ = hook_config
         _, out = run("post", config, post_payload("Read", {}, {"card": 4111111111111111}))
-        updated = out["hookSpecificOutput"]["updatedToolOutput"]
-        assert isinstance(updated, str)
-        assert "withheld" in updated
+        # Suite R23: a string would not match Read's dict output and Claude
+        # Code would silently keep the original — the shape is kept, emptied.
+        assert out["hookSpecificOutput"]["updatedToolOutput"] == {"card": 0}
+        assert "withheld" in out["hookSpecificOutput"]["additionalContext"]
         assert "4111111111111111" not in json.dumps(out)
 
     def test_secret_as_dict_key_withholds(self, hook_config):
         config, _ = hook_config
         _, out = run("post", config, post_payload("Read", {}, {AWS_KEY: "balance"}))
-        updated = out["hookSpecificOutput"]["updatedToolOutput"]
-        assert isinstance(updated, str)
-        assert "withheld" in updated
+        assert out["hookSpecificOutput"]["updatedToolOutput"] == {}
+        assert "withheld" in out["hookSpecificOutput"]["additionalContext"]
         assert AWS_KEY not in json.dumps(out)
 
     def test_benign_numbers_and_bools_pass(self, hook_config):

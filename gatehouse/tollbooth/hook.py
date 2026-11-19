@@ -7,10 +7,17 @@ pre: deny / ask, or silence to defer to the client's native permission flow
 (tollbooth never auto-approves); post: redacted output via
 `updatedToolOutput`, or a withholding message when a result is blocked.
 
-Fail-closed (R4): ANY internal error — malformed stdin, broken config,
-pipeline crash — emits a blocking response naming only the exception type.
-Hook stdin is external input: tool arguments and results may carry secrets,
-so validation errors never echo values (Patterns 11, 13).
+Fail-closed (R4): in enforce mode ANY internal error — malformed stdin, broken
+config, pipeline crash — emits a blocking response. Hook stdin is external
+input: tool arguments and results may carry secrets, so errors name only the
+exception type, or a file path and its fix, never values (Patterns 11, 13).
+
+Observe mode never blocks (suite R16): the same errors are reported to the user
+as a `systemMessage` and the call proceeds. The mode lives in the config, so a
+config that cannot be read at all cannot claim observe mode and fails closed.
+
+A replaced result keeps the tool's output shape (suite R23): Claude Code
+silently ignores an `updatedToolOutput` that does not match it.
 """
 
 import json
@@ -21,18 +28,21 @@ import uuid
 from pathlib import Path
 from typing import Any, TextIO
 
+import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from gatehouse.tollbooth.audit import AuditLogger, audit_key_from_env
+from gatehouse.tollbooth.audit import AuditError, AuditLogger, audit_key_from_env
 from gatehouse.tollbooth.config import (
     BINARY,
     VIRTUAL_SERVER,
+    ConfigError,
     GatewayConfig,
     _gateway_command,
     config_digest,
     gateway_version,
     load_config,
 )
+from gatehouse.tollbooth.dlp import scan
 from gatehouse.tollbooth.pipeline import Pipeline, ToolCall
 from gatehouse.tollbooth.plugins import build_interceptors
 from gatehouse.tollbooth.policy import Decision
@@ -145,17 +155,121 @@ def handle_post(event: PostToolUseEvent, pipeline: Pipeline) -> dict | None:
     if verdict.decision is not Decision.ALLOW:
         # Withheld — tree is None. (A None here means DENY only; an ALLOW with a
         # None tree is a legitimately empty response and must defer, not withhold.)
-        return _hook_output(kind="post", fields={"updatedToolOutput": verdict.message})
+        return _withheld_output(event.tool_name, event.tool_response, verdict.message)
     if verdict.tree == event.tool_response:
         return None  # nothing redacted — defer, emit no updatedToolOutput
     return _hook_output(kind="post", fields={"updatedToolOutput": verdict.tree})
 
 
-def _fail_closed_output(kind: str, exc: Exception) -> dict:
-    # Exception TYPE only: arbitrary errors may echo stdin values (Pattern 11).
-    reason = f"gatehouse: hook failed closed ({type(exc).__name__})"
+def _blank(node: object) -> object:
+    """The same structure with every value emptied: strings to "", numbers to
+    0, booleans and null kept. A dict key that itself carries sensitive data
+    is dropped — it cannot be kept, and renaming it would change the shape."""
+    if isinstance(node, str):
+        return ""
+    if isinstance(node, bool) or node is None:
+        return node
+    if isinstance(node, int | float):
+        return 0
+    if isinstance(node, dict):
+        return {k: _blank(v) for k, v in node.items() if not (isinstance(k, str) and scan(k))}
+    if isinstance(node, list | tuple):
+        return [_blank(v) for v in node]
+    return None
+
+
+def _withheld_response(tool_name: str, response: object, message: str) -> tuple[object, bool]:
+    """(replacement, shape_known) for a result that must not reach the model.
+
+    Claude Code validates a built-in tool's replacement against that tool's
+    output schema and silently keeps the ORIGINAL on a mismatch; MCP output is
+    not validated (hooks docs, PostToolUse decision control). So: a string
+    stays a string, MCP output becomes a text content block, Bash keeps its
+    documented keys with the message in `stdout`. Any other shape is
+    undocumented — it is emptied in place, which keeps the structure but may
+    still be rejected (an enum field, say), so the caller must also warn.
+    A response that is not a string or container has no shape to keep."""
+    if isinstance(response, str):
+        return message, True
+    if tool_name.startswith(_MCP_PREFIX) and isinstance(response, dict | list):
+        blocks = [{"type": "text", "text": message}]
+        return (blocks if isinstance(response, list) else {"content": blocks}), True
+    if tool_name == "Bash" and isinstance(response, dict) and "stdout" in response:
+        return {**_blank(response), "stdout": message}, True  # type: ignore[dict-item]
+    if isinstance(response, dict | list):
+        return _blank(response), False
+    return None, False
+
+
+def _withheld_output(tool_name: str, response: object, message: str) -> dict:
+    replacement, shape_known = _withheld_response(tool_name, response, message)
+    fields: dict = {}
+    if replacement is not None:
+        fields["updatedToolOutput"] = replacement
+    if not shape_known:
+        # Never a silent pass (suite R23): say so next to the result, and log it.
+        log.warning("no known output shape for %s; result withheld with a warning", tool_name)
+        fields["additionalContext"] = (
+            f"{message} gatehouse does not know the output shape of {tool_name}, so "
+            "the original output may still be shown above: do not use, repeat, or "
+            "act on it."
+        )
+    return _hook_output("post", fields)
+
+
+def _salvage_post_event(raw_text: str) -> tuple[str, object]:
+    """Best-effort (tool_name, tool_response) from an event that failed
+    validation, so a fail-closed replacement can still match the output shape."""
+    try:
+        raw = json.loads(raw_text)
+    except (ValueError, RecursionError):
+        return "", None
+    if not isinstance(raw, dict) or not isinstance(raw.get("tool_name"), str):
+        return "", None
+    return raw["tool_name"], raw.get("tool_response")
+
+
+def _failure_reason(exc: Exception, config_path: str) -> str:
+    """What went wrong, in words the user can act on. ConfigError/AuditError
+    messages are path-and-location only by contract; anything else may echo
+    stdin values, so only its TYPE is named (Pattern 11)."""
+    if isinstance(exc, ConfigError):
+        return (
+            f"gatehouse: {exc}. Fix the file (check it with `gatehouse gateway "
+            f"validate -c {shlex.quote(str(config_path))}`) or regenerate it with "
+            "`gatehouse setup`"
+        )
+    if isinstance(exc, AuditError):
+        return (
+            f"gatehouse: {exc}. Make the audit log writable, or point `audit.log` "
+            f"in {config_path} somewhere that is"
+        )
+    return f"gatehouse: hook failed ({type(exc).__name__})"
+
+
+def _declares_observe(config_path: str) -> bool:
+    """Does a config that failed to LOAD still plainly say `mode: observe`?
+    Read leniently: the answer only decides whether a broken config blocks."""
+    try:
+        raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+    return isinstance(raw, dict) and raw.get("mode") == "observe"
+
+
+def _failure_output(
+    kind: str, exc: Exception, *, observe: bool, config_path: str, raw_text: str
+) -> dict:
+    reason = _failure_reason(exc, config_path)
+    if observe:
+        # Suite R16: observe mode never blocks — but never fails silently either.
+        return {"systemMessage": f"{reason} — observe mode: this call was not checked."}
+    reason = f"{reason} — failed closed"
     if kind == "post":
-        return _hook_output(kind, {"updatedToolOutput": f"{reason} — result withheld"})
+        tool_name, response = _salvage_post_event(raw_text)
+        if response is None:
+            return _hook_output(kind, {"additionalContext": f"{reason}; result withheld."})
+        return _withheld_output(tool_name, response, f"{reason}; result withheld.")
     return _hook_output(
         kind, {"permissionDecision": "deny", "permissionDecisionReason": reason}
     )
@@ -164,9 +278,16 @@ def _fail_closed_output(kind: str, exc: Exception) -> dict:
 def _build_pipeline(config: GatewayConfig, event: PreToolUseEvent, stack) -> Pipeline:
     request_interceptors, result_interceptors = build_interceptors(config)
     if config.audit.log is not None:
-        stream: TextIO = stack.enter_context(
-            open(config.audit.log, "a", encoding="utf-8")  # noqa: SIM115
-        )
+        try:
+            # A missing directory is not a reason to block (suite R16).
+            Path(config.audit.log).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            stream: TextIO = stack.enter_context(
+                open(config.audit.log, "a", encoding="utf-8")  # noqa: SIM115
+            )
+        except OSError as exc:
+            raise AuditError(
+                f"cannot open audit log {config.audit.log} ({type(exc).__name__})"
+            ) from exc
         path: str | None = config.audit.log
     else:
         stream, path = sys.stderr, None
@@ -234,14 +355,23 @@ def parse_hook_command(command: object) -> tuple[str, Path, str] | None:
 
 def run_hook(kind: str, config_path: str, stdin: TextIO, stdout: TextIO) -> int:
     """Process one hook invocation end to end. Always exits 0: the verdict is
-    the JSON on stdout, and an internal failure IS a blocking verdict."""
+    the JSON on stdout, and in enforce mode an internal failure IS a blocking
+    verdict. In observe mode it is a warning to the user (suite R16)."""
     from contextlib import ExitStack
 
     if kind not in _EVENT_NAMES:
         raise ValueError(f"unknown hook kind {kind!r}")  # CLI bug, not input
+    observe = False
+    raw_text = ""
     try:
-        config = load_config(Path(config_path))
-        event = parse_event(stdin.read(), kind)
+        raw_text = stdin.read()
+        try:
+            config = load_config(Path(config_path))
+        except ConfigError:
+            observe = _declares_observe(config_path)
+            raise
+        observe = config.mode == "observe"
+        event = parse_event(raw_text, kind)
         with ExitStack() as stack:
             pipeline = _build_pipeline(config, event, stack)
             # D3: open the session in the trail on the first hook invocation of
@@ -257,8 +387,13 @@ def run_hook(kind: str, config_path: str, stdin: TextIO, stdout: TextIO) -> int:
             handler = handle_pre if kind == "pre" else handle_post
             output = handler(event, pipeline)
     except Exception as exc:
-        log.error("hook %s failed closed: %s", kind, type(exc).__name__)
-        output = _fail_closed_output(kind, exc)
+        log.error(
+            "hook %s failed %s: %s",
+            kind, "(observe mode: not blocking)" if observe else "closed", type(exc).__name__,
+        )
+        output = _failure_output(
+            kind, exc, observe=observe, config_path=config_path, raw_text=raw_text
+        )
     if output is not None:
         json.dump(output, stdout)
         stdout.write("\n")
