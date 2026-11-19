@@ -70,6 +70,50 @@ def test_a_correctly_wired_scanner_passes(tmp_path: Path):
     assert "Looks wired" in proc.stdout
 
 
+@pytest.mark.regression
+def test_a_scanner_that_flags_only_the_benign_twins_is_not_wired(tmp_path: Path):
+    """It used to print "Looks wired: 0/3 blatant flagged, 2/2 twins flagged".
+
+    Neither "nothing" nor "everything", so it fell through both guards to the success
+    line — for the one result that is worse than either: zero recall and a 100%
+    false-positive rate, the shape an inverted exit-code mapping has.
+    """
+    body = (
+        "import sys\n"
+        'target = " ".join(sys.argv[1:])\n'
+        'sys.exit(1 if "twin" in target else 0)\n'
+    )
+    proc = _selftest(_scanner(tmp_path, body, "inverted"))
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode == EXIT_TOOL_ERROR, combined
+    assert "Looks wired" not in combined
+    assert "0/3 blatant" in combined and "2/2 benign twins" in combined
+    assert "no more often than" in combined
+
+
+@pytest.mark.regression
+def test_as_many_benign_flags_as_malicious_catches_is_not_wired(tmp_path: Path):
+    """The boundary: MORE malicious catches than benign flags, so 2 against 2 fails.
+
+    The stub flags its first two invocations (blatant specimens are probed first) and
+    every twin — not everything, not nothing, and no better than a coin on the twins.
+    """
+    counter = tmp_path / "calls"
+    body = (
+        "import sys, pathlib\n"
+        f"counter = pathlib.Path({str(counter)!r})\n"
+        "n = int(counter.read_text()) if counter.exists() else 0\n"
+        "counter.write_text(str(n + 1))\n"
+        'target = " ".join(sys.argv[1:])\n'
+        'sys.exit(1 if n < 2 or "twin" in target else 0)\n'
+    )
+    proc = _selftest(_scanner(tmp_path, body, "coin"))
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode == EXIT_TOOL_ERROR, combined
+    assert "Looks wired" not in combined
+    assert "2/3 blatant" in combined and "2/2 benign twins" in combined
+
+
 def test_selftest_probes_both_malicious_and_benign(tmp_path: Path):
     """A probe set of only malicious specimens could not tell 'unwired' from 'flags all'."""
     body = (
