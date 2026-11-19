@@ -21,7 +21,7 @@ policy:
       tool: Bash
       where:
         command:
-          regex: "BLOCKED_BY_TOLLBOOTH"
+          regex: "BLOCKED_BY_GATEHOUSE"
 
     # A realistic denylist entry: curl piped straight into a shell.
     - name: no-curl-pipe-sh
@@ -36,5 +36,5 @@ dlp:
   enabled: true           # redacts secrets in tool RESULTS (PostToolUse)
 
 audit:
-  log: ./tollbooth-hooks-demo-audit.jsonl
+  log: ./gatehouse-hooks-demo-audit.jsonl
   record: metadata        # decision-only; never records the secret value

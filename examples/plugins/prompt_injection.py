@@ -1,4 +1,4 @@
-"""Reference prompt-injection detector — a tollbooth plugin example (R14).
+"""Reference prompt-injection detector — a gatehouse firewall plugin example.
 
 NOT a production detector: the heuristics are a tiny, easily bypassed phrase
 list, and prompt-injection detection quality is explicitly out of scope for
@@ -6,8 +6,8 @@ v1. This module exists to demonstrate that an injection detector slots into
 the public plugin API (a result-path interceptor that can block or annotate
 suspicious tool results).
 
-Declare it in tollbooth.yaml (the module must be importable where the
-gateway runs):
+Declare it in the firewall config (the module must be importable where
+gatehouse runs):
 
     plugins:
       - plugin: examples.plugins.prompt_injection:create
@@ -63,7 +63,7 @@ class PromptInjectionDetector:
             return ResultEdit(content=content)
         if self.action == "block":
             raise BlockResult(f"prompt-injection:{hits[0]}")
-        marker = f"[tollbooth: possible prompt-injection ({','.join(hits)})]"
+        marker = f"[gatehouse: possible prompt-injection ({','.join(hits)})]"
         return ResultEdit(
             content=f"{marker}\n{content}",
             reason_ids=tuple(f"prompt-injection:{pid}" for pid in hits),
