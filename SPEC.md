@@ -209,7 +209,7 @@ and last results, audit log, backups). Only the suite's setup/uninstall write cl
 ## Milestones
 
 - [x] **M1** Consolidation — R1–R6
-- [ ] **M2** Component hardening — R10–R24
+- [x] **M2** Component hardening — R10–R24
 - [ ] **M3** One-command setup — R30–R39, N1–N3
 
 ## Out of Scope

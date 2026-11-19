@@ -204,3 +204,16 @@ def test_mode_before_setup_is_a_clear_error(home):
 def test_verify_all_before_any_scan_is_a_clear_error(home):
     out = gh(home, "verify", "--all")
     assert out.returncode == 2 and "gatehouse scan --all" in out.stderr
+
+
+@pytest.mark.slow
+def test_scan_all_vets_every_agent_and_exits_by_the_worst_verdict(home):
+    """R36: `scan --all` covers every detected agent, flags the poisoned server, and its exit
+    code follows the vetter's contract (2 = a server failed)."""
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"notes": fixture_server("poisoned")}})
+    write_json(home / ".claude.json", {"mcpServers": {"clock": fixture_server("benign")}})
+    out = gh(home, "scan", "--all")
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert "[FAIL] cursor/notes" in out.stdout and "[ok  ] claude-code/clock" in out.stdout
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"notes": fixture_server("benign")}})
+    assert gh(home, "scan", "--all").returncode == 0

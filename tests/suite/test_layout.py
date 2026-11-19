@@ -54,3 +54,22 @@ def test_guards_detect_a_planted_violation(planted, pattern):
                               .replace("import tollbooth", "import gatehouse.tollbooth")
                               .replace('"dlpguard', '"gatehouse.dlpguard')
                               .replace("poison_garden", "gatehouse"))
+
+
+def test_playground_and_node_tooling_were_not_carried_over():
+    """R6: the frisk playground site and its node tooling stay out of the suite."""
+    leftovers = [p for p in ("site", "package.json", "package-lock.json", "node_modules",
+                             "scripts/build_site.py") if (ROOT / p).exists()]
+    assert leftovers == []
+
+
+def test_readme_quickstart_names_real_commands():
+    """R39: the README opens with install → setup → status, and each is a real route."""
+    from gatehouse.cli import ROUTES
+
+    readme = (ROOT / "README.md").read_text("utf-8")
+    first_block = readme.split("```sh", 1)[1].split("```", 1)[0]
+    lines = [ln.split("#")[0].strip() for ln in first_block.strip().splitlines()]
+    assert lines[0].startswith("uv tool install agent-gatehouse")
+    assert lines[1:] == ["gatehouse setup", "gatehouse status"]
+    assert {"setup", "status"} <= set(ROUTES)
