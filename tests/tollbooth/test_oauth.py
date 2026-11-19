@@ -360,3 +360,17 @@ class TestListenerIsBoundBeforeTheBrowserOpens:
             with pytest.raises(OAuthFlowError, match="cannot listen"):
                 await auth.redirect("https://idp.example/authorize?state=s1")
         assert opened == []
+
+
+@pytest.mark.regression
+def test_loopback_listener_never_resolves_its_own_name(monkeypatch):
+    """HTTPServer's bind does a reverse-DNS lookup before it listens; on macOS runners that
+    stalled long enough for the redirect to be refused. The listener must not do it."""
+    from gatehouse.tollbooth import oauth
+
+    def no_dns(*_a, **_k):
+        raise AssertionError("loopback listener did a DNS lookup")
+
+    monkeypatch.setattr(socket, "getfqdn", no_dns)
+    server = oauth._LoopbackServer("s", _free_port())
+    server.server.server_close()

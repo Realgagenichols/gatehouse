@@ -17,6 +17,7 @@ secrets never appear in logs or error messages.
 import json
 import logging
 import os
+import socketserver
 import stat
 import tempfile
 import threading
@@ -269,6 +270,21 @@ async def _failclosed_callback() -> tuple[str, str | None]:
     raise FailClosedReauth()
 
 
+class _LoopbackHTTPServer(HTTPServer):
+    """HTTPServer without the reverse-DNS lookup in `server_bind`.
+
+    `HTTPServer.server_bind` calls `socket.getfqdn()` AFTER binding but BEFORE listening. On
+    macOS that lookup can stall for seconds, and for that whole window the port refuses
+    connections — the redirect is lost (seen on CI runners). A loopback listener has no use
+    for its own host name.
+    """
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = host, port
+
+
 class _LoopbackServer:
     """The redirect listener on `127.0.0.1:<port>/callback`, BOUND ON CONSTRUCTION.
 
@@ -320,7 +336,7 @@ class _LoopbackServer:
 
         # Bind 127.0.0.1 ONLY — the redirect must never be reachable off-host.
         try:
-            self.server = HTTPServer(("127.0.0.1", port), Handler)
+            self.server = _LoopbackHTTPServer(("127.0.0.1", port), Handler)
         except OSError as exc:
             raise OAuthFlowError(
                 f"cannot listen for the OAuth redirect on 127.0.0.1:{port} "
