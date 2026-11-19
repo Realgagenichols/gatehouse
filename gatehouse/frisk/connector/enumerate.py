@@ -198,6 +198,26 @@ async def _guard(coro: Any, phase: str, target: Target) -> Any:
         raise _explain(exc, target, None, f"the server failed to {phase}") from None
 
 
+def _errlog() -> Any:
+    """Where the server's stderr goes: ours, as it is NOW.
+
+    The SDK's default is `sys.stderr` captured when its module was first imported. If that
+    stream has since been replaced and closed (an embedding program, a test harness), every
+    spawn fails before the server starts — which read as "could not be checked" for a server
+    that was never tried.
+    """
+    import subprocess
+    import sys
+
+    for stream in (sys.stderr, sys.__stderr__):
+        try:
+            stream.fileno()
+        except (AttributeError, ValueError, OSError):
+            continue
+        return stream
+    return subprocess.DEVNULL
+
+
 @asynccontextmanager
 async def _open_transport(target: Target):
     if isinstance(target, StdioTarget):
@@ -210,7 +230,7 @@ async def _open_transport(target: Target):
             env=dict(target.env),
             cwd=target.cwd,
         )
-        async with stdio_client(params) as (read_stream, write_stream):
+        async with stdio_client(params, errlog=_errlog()) as (read_stream, write_stream):
             yield read_stream, write_stream
     elif isinstance(target, RemoteTarget):
         headers = (
