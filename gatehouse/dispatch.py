@@ -292,4 +292,27 @@ def main(argv: list[str]) -> int:
     parser.add_argument("kind", choices=("pre", "post"))
     parser.add_argument("-c", "--config", required=True, help="Path to the firewall config")
     args = parser.parse_args(argv)
+    _log_to_file()
     return run(args.kind, args.config, sys.stdin, sys.stdout)
+
+
+def _log_to_file() -> None:
+    """Hook diagnostics go to a private log, never to stderr: Claude Code shows a hook's stderr
+    to the user, and a line like `hook pre failed closed: HookInputError` explains nothing
+    there (UX review U6). The verdict on stdout already says what the user needs to know."""
+    import logging.handlers
+
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    try:
+        gdir = selfprotect.config_dir(Path.home(), os.environ)
+        gdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        handler: logging.Handler = logging.handlers.RotatingFileHandler(
+            gdir / "hook.log", maxBytes=2_000_000, backupCount=1, encoding="utf-8")
+        os.chmod(gdir / "hook.log", 0o600)
+    except OSError:
+        handler = logging.NullHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(handler)
+    root.setLevel(logging.WARNING)

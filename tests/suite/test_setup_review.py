@@ -337,3 +337,27 @@ def test_ctrl_c_during_vetting_leaves_no_server_running(home, tmp_path):
     if alive:
         os.kill(server, signal.SIGKILL)
     assert not alive, "the server under vet survived Ctrl-C"
+
+
+@pytest.mark.regression
+def test_status_says_blocking_when_a_config_breaks_with_no_good_copy(home):
+    """UX re-check U9: 'NOT PROTECTED' while every tool call was in fact being blocked."""
+    gh(home, "setup", "--yes", "--skip-scan")
+    cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
+    for leftover in cfg.parent.glob("*.last-good"):
+        leftover.unlink()
+    cfg.write_text("servers: [this is: not valid\n")
+    out = gh(home, "status")
+    assert out.returncode == 1 and "BLOCKING EVERY TOOL CALL" in out.stdout
+
+
+@pytest.mark.regression
+def test_hook_failures_never_print_to_stderr(home):
+    """UX review U6: Claude Code shows hook stderr; a class name there helps nobody."""
+    gh(home, "setup", "--yes", "--skip-scan")
+    cmd = json.loads((home / ".claude" / "settings.json").read_text())[
+        "hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    proc = subprocess.run(cmd, shell=True, input="not json", capture_output=True, text=True,
+                          env=env_for(home), timeout=60)
+    assert proc.returncode == 0 and proc.stdout.strip() and proc.stderr == ""
+    assert "HookInputError" in (home / ".config" / "gatehouse" / "hook.log").read_text()

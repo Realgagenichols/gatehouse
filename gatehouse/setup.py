@@ -879,6 +879,19 @@ def cmd_status(_args: argparse.Namespace) -> int:
         how = "hooks: read guard + firewall" if s.kind == "hooks" else "MCP gateway: firewall"
         if s.problem or mode not in ("observe", "enforce"):
             healthy = False
+            from gatehouse.tollbooth.config import config_health
+
+            try:
+                broken = config_health(s.config)[0] == "broken"
+            except Exception:  # noqa: BLE001
+                broken = False
+            if broken and s.kind == "hooks":
+                # Fails closed: not "unprotected" — every tool call is being blocked (U9).
+                print(f"  {s.client:<15} BLOCKING EVERY TOOL CALL — {_shown(s.config, home)} "
+                      f"does not load and there is no earlier good copy.\n"
+                      f"  {'':<15} Fix it (check with `gatehouse gateway validate -c "
+                      f"{_shown(s.config, home)}`), or run `gatehouse uninstall`.")
+                continue
             why = s.problem or "firewall config does not load"
             print(f"  {s.client:<15} NOT PROTECTED — {why}")
             continue
