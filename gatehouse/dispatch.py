@@ -265,9 +265,13 @@ def _cannot_ask(event: object, output: dict | None) -> dict | None:
         how = f"To let agents read it, run `gatehouse allow {shlex.quote(str(target))}` yourself."
     else:
         how = "To allow calls like this, change that rule in your firewall config yourself."
-    reason = (f"{spec.get('permissionDecisionReason', '')} — gatehouse blocked it instead of "
-              f"asking: Claude Code is in {mode} mode, where it would approve this without "
-              f"asking you. {how}")
+    import re
+
+    # The ask's own question ("Allow the agent to read it?") no longer applies to a block.
+    asked = re.sub(r"\s*[^.?!]*\?\s*$", "", str(spec.get("permissionDecisionReason", "")))
+    asked = asked.rstrip(" .")
+    reason = (f"{asked} — blocked instead of asking: Claude Code is in {mode} mode, where it "
+              f"would approve this without asking you. {how}")
     return {**output, "hookSpecificOutput": {**spec, "permissionDecision": "deny",
                                              "permissionDecisionReason": reason}}
 
