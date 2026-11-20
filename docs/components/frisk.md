@@ -1,8 +1,8 @@
-> **gatehouse note:** this began as the standalone README and is kept for its detail; commands are
-> shown as gatehouse commands. For reference, the standalone names map as
-> commands are: `gatehouse scan|verify` → `gatehouse scan|verify`; `gatehouse gateway run|validate|import|auth|emit-config`
-> → `gatehouse gateway …`; `gatehouse audit|report|hook` → `gatehouse audit|report|hook`;
-> `gatehouse setup|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+> **gatehouse note:** this began as the standalone README and is kept for its detail; its commands
+> are shown as gatehouse commands. If you used the standalone tool, the old names map as:
+> `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
+> → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
+> `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
 >
 > Names: the report header is `gatehouse scan —`, the default lockfile is `gatehouse.lock`
 > (`verify` still reads a `gatehouse.lock` left by an older version when no `gatehouse.lock` is beside

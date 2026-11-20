@@ -1,10 +1,10 @@
-> **gatehouse note:** this began as the standalone README and is kept for its detail; commands are
-> shown as gatehouse commands. For reference, the standalone names map as
-> commands are: `gatehouse scan|verify` → `gatehouse scan|verify`; `gatehouse gateway run|validate|import|auth|emit-config`
-> → `gatehouse gateway …`; `gatehouse audit|report|hook` → `gatehouse audit|report|hook`;
-> `gatehouse setup|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+> **gatehouse note:** this began as the standalone README and is kept for its detail; its commands
+> are shown as gatehouse commands. If you used the standalone tool, the old names map as:
+> `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
+> → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
+> `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
 >
-> In the suite, `gatehouse setup` is `gatehouse setup` (which also vets servers first and adds self-protection
+> In the suite, standalone `tollbooth init` became `gatehouse setup` (which also vets servers first and adds self-protection
 > and the read guard). Redaction markers read `[REDACTED-IN-TRANSIT:<id>]`. New since 0.4.0: provider-key
 > patterns (`anthropic-api-key`, `openai-api-key`, `slack-token`, `stripe-key`, `google-api-key`, `jwt`,
 > `bearer-token`), quoted JSON/YAML assignments, a `chain-recovery` audit event (`audit verify` then exits 1),

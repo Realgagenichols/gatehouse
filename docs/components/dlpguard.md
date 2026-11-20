@@ -1,8 +1,8 @@
-> **gatehouse note:** this began as the standalone README and is kept for its detail; commands are
-> shown as gatehouse commands. For reference, the standalone names map as
-> commands are: `gatehouse scan|verify` → `gatehouse scan|verify`; `gatehouse gateway run|validate|import|auth|emit-config`
-> → `gatehouse gateway …`; `gatehouse audit|report|hook` → `gatehouse audit|report|hook`;
-> `gatehouse setup|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+> **gatehouse note:** this began as the standalone README and is kept for its detail; its commands
+> are shown as gatehouse commands. If you used the standalone tool, the old names map as:
+> `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
+> → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
+> `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
 >
 > In the suite, dlpguard is the **read guard** inside `gatehouse hook pre`: it no longer installs as a
 > Claude Code plugin, no longer writes or trusts xattr tags (`--tag/--show-tags/--clear-tags` are gone),
