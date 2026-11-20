@@ -1,9 +1,10 @@
-> **gatehouse note:** this is the original standalone README, kept for its detail. In gatehouse the
-> commands are: `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
-> → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
-> `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+> **gatehouse note:** this began as the standalone README and is kept for its detail; commands are
+> shown as gatehouse commands. For reference, the standalone names map as
+> commands are: `gatehouse scan|verify` → `gatehouse scan|verify`; `gatehouse gateway run|validate|import|auth|emit-config`
+> → `gatehouse gateway …`; `gatehouse audit|report|hook` → `gatehouse audit|report|hook`;
+> `gatehouse setup|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
 >
-> In the suite, `tollbooth init` is `gatehouse setup` (which also vets servers first and adds self-protection
+> In the suite, `gatehouse setup` is `gatehouse setup` (which also vets servers first and adds self-protection
 > and the read guard). Redaction markers read `[REDACTED-IN-TRANSIT:<id>]`. New since 0.4.0: provider-key
 > patterns (`anthropic-api-key`, `openai-api-key`, `slack-token`, `stripe-key`, `google-api-key`, `jwt`,
 > `bearer-token`), quoted JSON/YAML assignments, a `chain-recovery` audit event (`audit verify` then exits 1),
@@ -72,25 +73,25 @@ Requests carrying secrets are **blocked** (egress is the exfil path). Secrets in
 <summary>Prefer text? The same run, line by line.</summary>
 
 ```console
-$ tollbooth hook pre  < curl-pipe-sh.json        # agent pipes a remote script to a shell
+$ gatehouse hook pre  < curl-pipe-sh.json        # agent pipes a remote script to a shell
   ⛔ deny — "tollbooth: claude/Bash denied by policy rule 'no-curl-pipe-sh'."
 
-$ tollbooth hook pre  < aws-key-to-github.json   # agent leaks an AWS key into a GitHub issue
+$ gatehouse hook pre  < aws-key-to-github.json   # agent leaks an AWS key into a GitHub issue
   ⛔ deny — "github/create_issue blocked — sensitive data detected in arguments
             (aws-access-key). The flagged values were not forwarded upstream."
 
-$ tollbooth hook post < result-with-creds.json   # a tool result comes back carrying creds
+$ gatehouse hook post < result-with-creds.json   # a tool result comes back carrying creds
   ✏️  updatedToolOutput:
         aws_access_key_id = [REDACTED-IN-TRANSIT:aws-access-key]
         aws_secret_access_key = [REDACTED-IN-TRANSIT:aws-secret-key]
 
-$ tollbooth hook pre  < safe-ls.json             # a safe call — no output, defers to Claude
+$ gatehouse hook pre  < safe-ls.json             # a safe call — no output, defers to Claude
   (silence)
 
 $ grep -c AKIAIOSFODNN7EXAMPLE demo/demo-audit.jsonl
   0                                              # the raw key is nowhere in the log
 
-$ tollbooth audit verify --log demo/demo-audit.jsonl
+$ gatehouse audit verify --log demo/demo-audit.jsonl
   ✅ OK: 4 event(s), head seq=3 hash=8d540adb…, mode=sha256 (unkeyed)
 ```
 </details>
@@ -121,22 +122,22 @@ One aggregating gateway process is an MCP **server** to your client and an MCP *
 ## Install
 
 ```bash
-pip install mcp-tollbooth        # or:  uv add mcp-tollbooth
+uv tool install agent-gatehouse        # or:  uv tool install agent-gatehouse
 ```
 
 Or run it without installing anything:
 
 ```bash
-uvx --from mcp-tollbooth tollbooth --help
+uvx --from agent-gatehouse tollbooth --help
 ```
 
-> The distribution is **`mcp-tollbooth`** (the name `tollbooth` was taken on PyPI); the command and the import package are both **`tollbooth`**.
+> The distribution is **`agent-gatehouse`** (the name `tollbooth` was taken on PyPI); the command and the import package are both **`tollbooth`**.
 
 ## Quickstart
 
 ```bash
-uv tool install mcp-tollbooth    # or: pipx install mcp-tollbooth
-tollbooth init
+uv tool install agent-gatehouse    # or: uv tool install agent-gatehouse
+gatehouse setup
 ```
 
 `init` finds the agents installed on your machine (Claude Code, Claude Desktop, Cursor), shows exactly which files it will create and change, and asks before touching anything. Then it:
@@ -149,28 +150,28 @@ tollbooth init
 Every config starts in **observe mode**, so nothing is blocked or redacted yet. Restart your clients, use your agent as usual, and then:
 
 ```bash
-tollbooth report
+gatehouse report
 ```
 
 When the report looks right, change `mode: observe` to `mode: enforce` in the config it names, and restart the client.
 
-Every client file is backed up (to `~/.config/tollbooth/backups/`) before it changes. `tollbooth uninstall` removes exactly what `init` added and keeps any later edits you made. If `tollbooth init` says "invalid choice", an older installed copy is shadowing the new one: run `uv tool upgrade mcp-tollbooth` first. `init --dry-run` previews without changing anything, `--yes` skips the prompt, and `--client <name>` limits the run to one client. Both commands exit `1` if any client was refused or found broken, so scripts notice.
+Every client file is backed up (to `~/.config/tollbooth/backups/`) before it changes. `gatehouse uninstall` removes exactly what `init` added and keeps any later edits you made. If `gatehouse setup` says "invalid choice", an older installed copy is shadowing the new one: run `uv tool upgrade agent-gatehouse` first. `init --dry-run` previews without changing anything, `--yes` skips the prompt, and `--client <name>` limits the run to one client. Both commands exit `1` if any client was refused or found broken, so scripts notice.
 
 <details>
 <summary>Advanced: wire a client by hand</summary>
 
 ```bash
 # Bootstrap a gateway config from an existing client config (or start from examples/tollbooth.yaml)
-tollbooth import ~/Library/Application\ Support/Claude/claude_desktop_config.json   # or .mcp.json
-tollbooth validate -c tollbooth.yaml
+gatehouse gateway import ~/Library/Application\ Support/Claude/claude_desktop_config.json   # or .mcp.json
+gatehouse gateway validate -c gateway.yaml
 
 # Paste the emitted block into your client's MCP config...
-tollbooth emit-config -c tollbooth.yaml
+gatehouse gateway emit-config -c gateway.yaml
 # ...or, for Claude Code, the hooks block into ~/.claude/settings.json
-tollbooth emit-config --claude-hooks -c tollbooth.yaml
+gatehouse gateway emit-config --claude-hooks -c gateway.yaml
 ```
 
-The client then talks to `tollbooth run -c tollbooth.yaml`, which proxies everything through the pipeline.
+The client then talks to `gatehouse gateway run -c gateway.yaml`, which proxies everything through the pipeline.
 </details>
 
 ## Upstream servers
@@ -190,7 +191,7 @@ servers:
       Authorization: Bearer ${REMOTE_TOKEN}
 ```
 
-HTTP header values may reference environment variables as `${VAR}`, resolved at startup — so tokens live in the environment, never in `tollbooth.yaml`. A referenced variable that is unset fails closed at startup, naming the variable (never its value). Errors about an HTTP upstream echo only the URL **origin** (`scheme://host[:port]`) — never userinfo, path, query, or header content. A dead HTTP upstream returns a clean error for *its* calls without taking the gateway down. `tollbooth import` brings both `command` and `url` entries in from an existing client config.
+HTTP header values may reference environment variables as `${VAR}`, resolved at startup — so tokens live in the environment, never in `tollbooth.yaml`. A referenced variable that is unset fails closed at startup, naming the variable (never its value). Errors about an HTTP upstream echo only the URL **origin** (`scheme://host[:port]`) — never userinfo, path, query, or header content. A dead HTTP upstream returns a clean error for *its* calls without taking the gateway down. `gatehouse gateway import` brings both `command` and `url` entries in from an existing client config.
 
 ### OAuth for HTTP upstreams
 
@@ -209,12 +210,12 @@ servers:
 Authenticate once, interactively:
 
 ```bash
-tollbooth auth login remote -c tollbooth.yaml   # opens a browser; stores the token
-tollbooth auth status       -c tollbooth.yaml   # shows token presence/expiry (never values)
-tollbooth auth logout remote                    # deletes the stored token
+gatehouse gateway auth login remote -c gateway.yaml   # opens a browser; stores the token
+gatehouse gateway auth status       -c gateway.yaml   # shows token presence/expiry (never values)
+gatehouse gateway auth logout remote                    # deletes the stored token
 ```
 
-Tokens are stored under `$XDG_DATA_HOME/tollbooth/oauth/<server>.json` (default `~/.local/share/...`), file mode `0600` in a `0700` directory. When the gateway runs, a valid token is used as-is and an expired one is **refreshed silently** — no browser. If no usable token remains (and refresh fails), that upstream **fails closed** with a clear message to re-run `tollbooth auth login`; the gateway and other upstreams keep working. Access/refresh tokens are never written to logs, errors, or the audit log.
+Tokens are stored under `$XDG_DATA_HOME/tollbooth/oauth/<server>.json` (default `~/.local/share/...`), file mode `0600` in a `0700` directory. When the gateway runs, a valid token is used as-is and an expired one is **refreshed silently** — no browser. If no usable token remains (and refresh fails), that upstream **fails closed** with a clear message to re-run `gatehouse gateway auth login`; the gateway and other upstreams keep working. Access/refresh tokens are never written to logs, errors, or the audit log.
 
 ## Policy rules
 
@@ -268,7 +269,7 @@ dlp:
 
 Request actions: `block` (default) | `allow`. Result actions: `redact` (default) | `block` | `allow`. Unknown pattern ids or actions fail validation at startup.
 
-## Observe mode and `tollbooth report`
+## Observe mode and `gatehouse report`
 
 A new control should prove itself before it's allowed to stop anything. With `mode: observe`, tollbooth runs every call and result through the full pipeline (policy, DLP, plugins) exactly as it would when enforcing, but forwards every call and returns every result **unchanged**. What it *would* have done is recorded in the audit trail:
 
@@ -276,12 +277,12 @@ A new control should prove itself before it's allowed to stop anything. With `mo
 {"event": "decision", "path": "result", "server": "claude", "tool": "Read", "decision": "allow", "observed": "redact", "reason_id": "aws-access-key", "v": 3, "...": "..."}
 ```
 
-`decision` always records what actually happened (the call went through), and `observed` records what enforcement would have done: `deny`, `require-approval`, `redact`, or `withhold`. Observed events never carry payloads, even with `record: full`, because those payloads are exactly the values enforcement would have stopped. Observe mode doesn't fail closed: a crashing plugin is recorded as a would-block rather than breaking your agent. The gateway logs a warning at startup, and `tollbooth validate` prints `mode=observe`, so an observing deploy can't pass for an enforcing one.
+`decision` always records what actually happened (the call went through), and `observed` records what enforcement would have done: `deny`, `require-approval`, `redact`, or `withhold`. Observed events never carry payloads, even with `record: full`, because those payloads are exactly the values enforcement would have stopped. Observe mode doesn't fail closed: a crashing plugin is recorded as a would-block rather than breaking your agent. The gateway logs a warning at startup, and `gatehouse gateway validate` prints `mode=observe`, so an observing deploy can't pass for an enforcing one.
 
-`tollbooth report` turns the trail into a summary you can read in ten seconds:
+`gatehouse report` turns the trail into a summary you can read in ten seconds:
 
 ```console
-$ tollbooth report -c ~/.config/tollbooth/claude-code.yaml
+$ gatehouse report -c ~/.config/tollbooth/claude-code.yaml
 Audit chain verified (6 event(s), head seq=5).
 4 tool call(s) across 1 session(s), 2026-10-03 19:30 → 2026-10-03 19:30 UTC
 
@@ -319,7 +320,7 @@ DLP decisions are audited by pattern id, never value: a blocked request logs `"r
 Every event carries a monotonic `seq` and `prev` — the SHA-256 of the previous log line — so edits, deletions, and reordering break the chain, which also spans gateway restarts:
 
 ```bash
-tollbooth audit verify --log tollbooth-audit.jsonl
+gatehouse audit verify --log tollbooth-audit.jsonl
 # OK: 10 event(s), head seq=9 hash=0a8e09b2…, mode=sha256 (unkeyed)
 ```
 
@@ -333,11 +334,11 @@ Each gateway run is a session (with a session-start event carrying the gateway v
 
 ```bash
 # Filtered events as JSONL — by server, tool, decision, session, time window
-tollbooth audit query --log audit.jsonl --decision deny --since 2026-06-12T00:00:00
+gatehouse audit query --log audit.jsonl --decision deny --since 2026-06-12T00:00:00
 
 # Chronological timeline of one session; renders payloads when recorded,
 # degrades to a decision timeline on metadata-only logs
-tollbooth audit replay <session-id> --log audit.jsonl
+gatehouse audit replay <session-id> --log audit.jsonl
 ```
 
 ## Plugins
@@ -353,10 +354,10 @@ plugins:
 
 Loading is fail-fast: an import error, a factory that raises, a name collision with a built-in, or an interceptor implementing neither hook aborts startup naming the plugin (reporting the exception **type** only — settings values are never echoed). Auto-discovery is deliberately *not* supported: the config file is the security boundary, so installing a package must never silently insert an interceptor.
 
-Write one against the public API (`from tollbooth import ...`):
+Write one against the public API (`from gatehouse gateway import ...`):
 
 ```python
-from tollbooth import ToolCall, PolicyResult, Decision, ResultEdit, BlockResult
+from gatehouse gateway import ToolCall, PolicyResult, Decision, ResultEdit, BlockResult
 
 class TagInternalHosts:
     name = "tag-internal-hosts"          # unique; used in audit reason_ids
@@ -385,7 +386,7 @@ An interceptor may implement `check_request`, `check_result`, or both. Keep `che
 
 ## Claude Code hooks
 
-The same policy + DLP engine runs as Claude Code [PreToolUse/PostToolUse hooks](https://docs.claude.com/en/docs/claude-code/hooks), governing the client's *own* tools (Bash, Edit, ...) — not just proxied MCP servers. `tollbooth hook pre|post` reads the hook event JSON on stdin and answers on stdout:
+The same policy + DLP engine runs as Claude Code [PreToolUse/PostToolUse hooks](https://docs.claude.com/en/docs/claude-code/hooks), governing the client's *own* tools (Bash, Edit, ...) — not just proxied MCP servers. `gatehouse hook pre|post` reads the hook event JSON on stdin and answers on stdout:
 
 - **pre** — `deny` → `permissionDecision: "deny"` naming the rule; `require-approval` → `"ask"` with the approvable message; `allow` → **no output**, deferring to Claude Code's own permission prompt (tollbooth never auto-approves).
 - **post** — DLP redactions come back via `updatedToolOutput`; a per-pattern `block` override replaces the output with a withholding message.
@@ -393,7 +394,7 @@ The same policy + DLP engine runs as Claude Code [PreToolUse/PostToolUse hooks](
 Native tools route as server `claude` (e.g. a rule for server `claude`, tool `Bash`); MCP tools arrive as `mcp__{server}__{tool}` and route as `(server, tool)`. Any internal error — malformed stdin, broken config, a pipeline crash — fails closed and never echoes input values. Audit events append under Claude's `session_id`, with cross-process locking so concurrent hook invocations keep the hash chain intact.
 
 ```bash
-tollbooth emit-config --claude-hooks -c tollbooth.yaml   # merge into .claude/settings.json
+gatehouse gateway emit-config --claude-hooks -c gateway.yaml   # merge into .claude/settings.json
 ```
 
 ## Design decisions that matter

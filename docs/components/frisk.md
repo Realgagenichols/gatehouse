@@ -1,7 +1,8 @@
-> **gatehouse note:** this is the original standalone README, kept for its detail. In gatehouse the
-> commands are: `frisk scan|verify` → `gatehouse scan|verify`; `tollbooth run|validate|import|auth|emit-config`
-> → `gatehouse gateway …`; `tollbooth audit|report|hook` → `gatehouse audit|report|hook`;
-> `tollbooth init|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
+> **gatehouse note:** this began as the standalone README and is kept for its detail; commands are
+> shown as gatehouse commands. For reference, the standalone names map as
+> commands are: `gatehouse scan|verify` → `gatehouse scan|verify`; `gatehouse gateway run|validate|import|auth|emit-config`
+> → `gatehouse gateway …`; `gatehouse audit|report|hook` → `gatehouse audit|report|hook`;
+> `gatehouse setup|uninstall` → `gatehouse setup|uninstall`; `dlpguard` → `gatehouse classify`.
 >
 > Names: the report header is `gatehouse scan —`, the default lockfile is `gatehouse.lock`
 > (`verify` still reads a `gatehouse.lock` left by an older version when no `gatehouse.lock` is beside
@@ -18,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/mcp-frisk/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-frisk?color=3775A9&logo=pypi&logoColor=white"></a>
+  <a href="https://pypi.org/project/agent-gatehouse/"><img alt="PyPI" src="https://img.shields.io/pypi/v/agent-gatehouse?color=3775A9&logo=pypi&logoColor=white"></a>
   <a href="#"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white"></a>
   <a href="#"><img alt="Built on MCP" src="https://img.shields.io/badge/built%20on-MCP-58A6FF"></a>
   <a href="https://github.com/Realgagenichols/frisk/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Realgagenichols/frisk/actions/workflows/ci.yml/badge.svg"></a>
@@ -150,7 +151,7 @@ gatehouse scan ──▶ ┌─ sandbox: no network · fake $HOME + decoy creds 
 ## Install
 
 ```bash
-pip install mcp-frisk        # or:  uv add mcp-frisk
+uv tool install agent-gatehouse        # or:  uv tool install agent-gatehouse
 ```
 
 Or run it without installing anything:
@@ -159,9 +160,9 @@ Or run it without installing anything:
 gatehouse scan npx -y @acme/weather-mcp
 ```
 
-> The distribution is **`mcp-frisk`** (the bare name `frisk` belongs to an unrelated
+> The distribution is **`agent-gatehouse`** (the bare name `frisk` belongs to an unrelated
 > bioinformatics package); the command and the import package are both **`frisk`**. Same
-> split as its sibling [`mcp-tollbooth`](https://pypi.org/project/mcp-tollbooth/).
+> split as its sibling [`agent-gatehouse`](https://pypi.org/project/agent-gatehouse/).
 
 Or work from a clone:
 
