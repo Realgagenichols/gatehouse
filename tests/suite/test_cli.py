@@ -152,8 +152,9 @@ def test_hook_through_the_suite_entry_point_does_not_load_mcp(tmp_path):
     """N2: settings.json invokes gatehouse.cli, so the budget is measured there."""
     config = tmp_path / "t.yaml"
     config.write_text("servers: {}\n")
+    env = {**os.environ, "HOME": str(tmp_path)}  # the hook logs under HOME: never the real one
     proc = subprocess.run([sys.executable, "-c", _HOOK_PROBE, str(config)], capture_output=True,
-                          text=True, timeout=60, check=True)
+                          text=True, timeout=60, check=True, env=env)
     loaded = set(json.loads(proc.stderr.strip().splitlines()[-1]))
     assert "gatehouse.tollbooth.hook" in loaded  # vacuity guard: the hook path really ran
     assert {"mcp", "anyio", "httpx", "gatehouse.frisk.cli"} & loaded == set()
