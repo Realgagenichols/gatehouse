@@ -294,6 +294,23 @@ def _open_audit_stream(config: GatewayConfig, stack: ExitStack) -> TextIO:
         ) from exc
 
 
+def _stop_cleanly_on_ctrl_c() -> None:
+    """Ctrl-C ends the gateway the way SIGTERM from a client does: at once.
+
+    The MCP SDK reads stdin in a worker thread that cancellation cannot interrupt, so a
+    KeyboardInterrupt left `gateway run` hanging until stdin closed, then printed a traceback.
+    Upstream servers read their stdin from this process, see EOF when it exits, and stop; each
+    audit event is already written when it happens, so nothing is lost by not unwinding."""
+    import signal
+
+    def stop(_signum, _frame) -> None:
+        sys.stderr.write("gatehouse: gateway stopped (interrupted).\n")
+        sys.stderr.flush()
+        os._exit(130)
+
+    signal.signal(signal.SIGINT, stop)
+
+
 def cmd_run(config_path: str) -> int:
     import anyio
 
@@ -310,6 +327,7 @@ def cmd_run(config_path: str) -> int:
     # itself from the file's tail on its first write — and recovers from a
     # damaged tail there (suite R16) instead of refusing to start.
     audit_resume = None
+    _stop_cleanly_on_ctrl_c()
     with ExitStack() as stack:
         audit_stream = _open_audit_stream(config, stack)
         try:

@@ -982,3 +982,44 @@ class TestStarterConfig:
         cursor = (home / ".config/gatehouse/cursor.yaml").read_text()
         assert "server: claude" not in cursor
         assert "server: claude" in (home / ".config/gatehouse/claude-code.yaml").read_text()
+
+
+@pytest.mark.regression
+def test_ctrl_c_stops_the_gateway_and_its_servers(tmp_path):
+    """UX re-check N9: Ctrl-C on `gatehouse gateway run` hung (the MCP SDK reads stdin in a
+    worker thread that cancellation cannot interrupt) and later printed a traceback."""
+    import json as _json
+    import signal
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    cfg = tmp_path / "gw.yaml"
+    cfg.write_text(f"servers:\n  echo:\n    command: {sys.executable}\n"
+                   f"    args: ['{root / 'tests/tollbooth/echo_server.py'}']\n"
+                   f"audit:\n  log: {tmp_path / 'audit.jsonl'}\n")
+    proc = subprocess.Popen([sys.executable, "-m", "gatehouse", "gateway", "run", "-c", str(cfg)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, cwd=root)
+    proc.stdin.write(_json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "t", "version": "1"}}}) + "\n")
+    proc.stdin.flush()
+    assert proc.stdout.readline()
+    kids = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True,
+                          text=True).stdout.split()
+    assert kids, "vacuity guard: the upstream server was not running"
+    proc.send_signal(signal.SIGINT)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise AssertionError("the gateway ignored Ctrl-C") from None
+    err = proc.stderr.read()
+    assert proc.returncode == 130 and "Traceback" not in err and "stopped" in err
+    time.sleep(1)
+    alive = [k for k in kids if subprocess.run(["ps", "-o", "stat=", "-p", k],
+             capture_output=True, text=True).stdout.strip() not in ("", "Z")]
+    assert alive == [], "an upstream server outlived the gateway"
