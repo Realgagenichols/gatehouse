@@ -902,7 +902,15 @@ def cmd_status(_args: argparse.Namespace) -> int:
         print("No supported agent found (Claude Code, Claude Desktop, Cursor).")
         return 1
     healthy = True
+    servers_by_client: dict[str, int] = {}
+    for server in discover_servers(home, env).servers:
+        servers_by_client[server.client] = servers_by_client.get(server.client, 0) + 1
     for s in states:
+        if not s.wired and s.kind == "gateway" and not servers_by_client.get(s.client):
+            # Live trial: "NOT PROTECTED — run setup" for an app with no MCP servers sent the
+            # user to a setup that skips it. Nothing to protect is not a problem.
+            print(f"  {s.client:<15} no MCP servers — nothing to protect")
+            continue
         if not s.wired:
             healthy = False
             print(f"  {s.client:<15} NOT PROTECTED — run `gatehouse setup`")
@@ -1108,7 +1116,70 @@ HELP = {
              "enforce (block it). Takes effect on the next tool call; restart Claude Desktop "
              "or Cursor for their gateway.",
              "examples:\n  gatehouse mode enforce\n  gatehouse mode observe"),
+    "allow": ("Let agents read these files or folders without the read guard stepping in "
+              "(added to the read guard's allow list). Only you can run this — agents are "
+              "blocked from it. Use it for test fixtures, or for a file gatehouse blocked "
+              "because Claude Code was in a mode where it cannot ask you.",
+              "examples:\n  gatehouse allow ~/code/myapp/tests/fixtures\n"
+              "  gatehouse allow ./customers.sample.csv\n  gatehouse allow --list"),
 }
+
+
+def cmd_allow(args: argparse.Namespace) -> int:
+    """Add paths to `[read_guard] allow` in the read-guard policy, keeping the rest of the file
+    (comments included) as it is."""
+    import tomllib
+
+    from gatehouse.dlpguard.core.config import config_dir as dlp_config_dir
+
+    policy = dlp_config_dir() / "dlp-policy.toml"
+    text = policy.read_text(encoding="utf-8") if policy.exists() else ""
+    try:
+        current = tomllib.loads(text).get("read_guard", {}).get("allow", []) if text else []
+    except tomllib.TOMLDecodeError as exc:
+        print(f"gatehouse: {_shown(policy, Path.home())} is not valid TOML ({exc}); fix it "
+              "first.", file=sys.stderr)
+        return 1
+    if args.list:
+        print("\n".join(current) if current else "Nothing on the allow list.")
+        return 0
+    if not args.paths:
+        print("gatehouse allow: name at least one file or folder (or --list).",
+              file=sys.stderr)
+        return 2
+    added = []
+    for raw in args.paths:
+        path = Path(raw).expanduser().resolve()
+        if not path.exists():
+            print(f"gatehouse: no such file or folder: {raw}", file=sys.stderr)
+            return 2
+        pattern = str(path) + ("/**" if path.is_dir() else "")
+        if pattern not in current and pattern not in added:
+            added.append(pattern)
+    if not added:
+        print("Already on the allow list.")
+        return 0
+    items = ", ".join(json.dumps(p) for p in [*current, *added])
+    allow_line = re.compile(r"(?ms)^(\[read_guard\][^\[]*?^allow\s*=\s*)\[.*?\]")
+    if allow_line.search(text):
+        updated = allow_line.sub(lambda m: m.group(1) + f"[{items}]", text, count=1)
+    elif re.search(r"(?m)^\[read_guard\]\s*$", text):
+        updated = re.sub(r"(?m)^\[read_guard\]\s*$", f"[read_guard]\nallow = [{items}]", text,
+                         count=1)
+    else:
+        updated = text + ("\n" if text and not text.endswith("\n") else "") + \
+            f"\n[read_guard]\nallow = [{items}]\n"
+    if tomllib.loads(updated).get("read_guard", {}).get("allow") != [*current, *added]:
+        print("gatehouse: could not update the allow list safely; nothing changed.",
+              file=sys.stderr)
+        return 1
+    _write_private(policy, updated)
+    for pattern in added:
+        print(f"Allowed: {_shown(Path(pattern.removesuffix('/**')), Path.home())}"
+              + (" (and everything in it)" if pattern.endswith("/**") else ""))
+    print("The read guard no longer steps in for these. Undo by removing them from "
+          f"{_shown(policy, Path.home())}.")
+    return 0
 
 
 def _parser(verb: str) -> argparse.ArgumentParser:
@@ -1132,11 +1203,14 @@ def _parser(verb: str) -> argparse.ArgumentParser:
                             help="Do not vet MCP servers before routing them")
     if verb == "mode":
         parser.add_argument("mode", choices=["observe", "enforce"])
+    if verb == "allow":
+        parser.add_argument("paths", nargs="*", metavar="PATH", help="File or folder to allow")
+        parser.add_argument("--list", action="store_true", help="Show the allow list")
     return parser
 
 
 COMMANDS = {"setup": cmd_setup, "uninstall": cmd_uninstall, "status": cmd_status,
-            "mode": cmd_mode}
+            "mode": cmd_mode, "allow": cmd_allow}
 
 
 def main(verb: str, argv: list[str]) -> int:

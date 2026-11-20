@@ -355,3 +355,31 @@ def test_when_the_firewall_and_read_guard_both_ask_the_user_sees_both(home, tmp_
     assert decision(out) == "ask"
     why = reason(out)
     assert why.index("read guard") < why.index("credential-file-read"), why
+
+
+# -- live trial (2026-11-20): in auto mode an "ask" is approved without reaching the user ----
+
+
+def _pre_mode(home, cfg, mode, **tool_input):
+    raw = json.dumps({"session_id": "s1", "tool_name": "Read", "tool_input": tool_input,
+                      "permission_mode": mode})
+    return dispatch.run_pre(str(cfg), raw, home, {})
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("mode", ["auto", "dontAsk", "bypassPermissions"])
+def test_an_ask_becomes_a_deny_where_claude_code_cannot_ask(home, tmp_path, mode):
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    out = _pre_mode(home, firewall_config(home), mode, file_path=str(secret))
+    assert decision(out) == "deny"
+    why = reason(out)
+    assert mode in why and "without asking you" in why
+    assert f"gatehouse allow {secret}" in why  # the way out, spelled for a terminal
+
+
+@pytest.mark.parametrize("mode", ["default", "acceptEdits", "plan", None])
+def test_an_ask_stays_an_ask_where_the_user_is_prompted(home, tmp_path, mode):
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    assert decision(_pre_mode(home, firewall_config(home), mode, file_path=str(secret))) == "ask"

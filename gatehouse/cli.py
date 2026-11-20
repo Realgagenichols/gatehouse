@@ -28,6 +28,7 @@ Get started
   status                is everything wired, which mode, last vet results, audit health
   mode {{observe,enforce}}
                         observe: log only (the default after setup); enforce: block
+  allow <path...>       let agents read these files/folders without the read guard
   uninstall             remove everything setup added and restore your configs
 
 Vet MCP servers before you trust them
@@ -135,6 +136,7 @@ ROUTES: dict[str, Callable[[list[str]], int]] = {
     "uninstall": _suite("uninstall"),
     "status": _suite("status"),
     "mode": _suite("mode"),
+    "allow": _suite("allow"),
     "scan": _vet("scan"),
     "verify": _vet("verify"),
     "gateway": _gateway,

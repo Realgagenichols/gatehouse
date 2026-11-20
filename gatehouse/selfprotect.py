@@ -29,8 +29,9 @@ WRITE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_pat
 # Tools whose input names a file (or directory) they will read.
 READ_TOOLS = {"Read": "file_path", "Grep": "path", "Glob": "path"}
 
-# `gatehouse setup|uninstall|mode` change what protects the session: the human runs them.
-_ADMIN_VERB = re.compile(r"(?:^|[\s;&|(`$])(?:\S*/)?gatehouse\s+(setup|uninstall|mode)\b")
+# `gatehouse setup|uninstall|mode|allow` change what protects the session: the human runs them.
+_ADMIN_VERBS = ("setup", "uninstall", "mode", "allow")
+_ADMIN_VERB = re.compile(r"(?:^|[\s;&|(`$])(?:\S*/)?gatehouse\s+(setup|uninstall|mode|allow)\b")
 # Settings keys that turn every hook off without touching our entries.
 _DISABLE_HOOKS = re.compile(r"disableAllHooks", re.IGNORECASE)
 # Any Claude Code settings file named in a shell command (user or project, json or local).
@@ -299,9 +300,7 @@ def _admin_verb(command: str) -> str | None:
     except ValueError:
         return None
     for word, following in zip(words, words[1:], strict=False):
-        if os.path.basename(word.lstrip("$(`")) == "gatehouse" and following in (
-            "setup", "uninstall", "mode"
-        ):
+        if os.path.basename(word.lstrip("$(`")) == "gatehouse" and following in _ADMIN_VERBS:
             return following
     return None
 

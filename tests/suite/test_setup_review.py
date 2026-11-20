@@ -385,3 +385,16 @@ def test_a_failed_server_can_be_kept_on_purpose_until_it_changes(home):
     # old keep (for the old definitions) must not cover them.
     accepted = gh(home, "scan", "--all", "--accept-changes", "cursor/notes")
     assert accepted.returncode == 2 and "FAILED     cursor/notes" in accepted.stdout
+
+
+@pytest.mark.regression
+def test_an_app_with_no_mcp_servers_is_not_called_unprotected(home):
+    """Live trial: status called a Claude Desktop with no MCP servers 'NOT PROTECTED' and sent
+    the user to a setup that then skipped it."""
+    from tests.suite.test_setup import desktop_config
+
+    write_json(desktop_config(home), {"mcpServers": {}})
+    gh(home, "setup", "--yes", "--skip-scan")
+    out = gh(home, "status")
+    assert "claude-desktop  no MCP servers — nothing to protect" in out.stdout
+    assert "NOT PROTECTED" not in out.stdout and out.returncode == 0

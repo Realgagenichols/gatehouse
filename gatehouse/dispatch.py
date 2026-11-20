@@ -37,6 +37,8 @@ from gatehouse import selfprotect
 log = logging.getLogger(__name__)
 
 _SEVERITY = {"allow": 0, "ask": 1, "deny": 2}
+# Permission modes in which Claude Code settles an "ask" without showing the user anything.
+NO_PROMPT_MODES = {"auto", "dontAsk", "bypassPermissions"}
 _READ_TARGET = {"Read": "file_path", "Grep": "path"}
 
 
@@ -233,7 +235,8 @@ def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> d
         fw_decision = (firewall.get("hookSpecificOutput") or {}).get("permissionDecision")
     worst = max(ours, key=lambda v: _SEVERITY[v.decision], default=None)
     if worst is None or _SEVERITY.get(fw_decision, -1) > _SEVERITY[worst.decision]:
-        return firewall  # the firewall's answer is more severe: keep its wording
+        # The firewall's answer is more severe: keep its wording.
+        return _cannot_ask(event, firewall)
     reasons = [v.reason for v in ours if v.decision == worst.decision]
     if fw_decision == worst.decision:
         # Same answer from both (e.g. reading `.env` asks twice): show the user both reasons,
@@ -243,7 +246,30 @@ def run_pre(config_path: str, raw: str, home: Path, env: Mapping[str, str]) -> d
     output = _decision_output(worst.decision, " ".join(reasons))
     if isinstance(firewall, dict) and isinstance(firewall.get("systemMessage"), str):
         output["systemMessage"] = firewall["systemMessage"]  # e.g. observe-mode health notice
-    return output
+    return _cannot_ask(event, output)
+
+
+def _cannot_ask(event: object, output: dict | None) -> dict | None:
+    """Turn an "ask" into a deny where Claude Code would approve it without asking (live trial:
+    in auto mode the read guard's ask was approved silently — asking protected nobody)."""
+    if not isinstance(event, dict) or not isinstance(output, dict):
+        return output
+    mode = event.get("permission_mode")
+    spec = output.get("hookSpecificOutput") or {}
+    if mode not in NO_PROMPT_MODES or spec.get("permissionDecision") != "ask":
+        return output
+    import shlex
+
+    target = _read_target(event)
+    if target is not None:
+        how = f"To let agents read it, run `gatehouse allow {shlex.quote(str(target))}` yourself."
+    else:
+        how = "To allow calls like this, change that rule in your firewall config yourself."
+    reason = (f"{spec.get('permissionDecisionReason', '')} — gatehouse blocked it instead of "
+              f"asking: Claude Code is in {mode} mode, where it would approve this without "
+              f"asking you. {how}")
+    return {**output, "hookSpecificOutput": {**spec, "permissionDecision": "deny",
+                                             "permissionDecisionReason": reason}}
 
 
 def run_post(config_path: str, raw: str, home: Path | None = None,
