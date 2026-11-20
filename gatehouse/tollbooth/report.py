@@ -50,6 +50,10 @@ class Finding:
     observed: bool  # True = would have happened (observe mode); False = did happen
     id: str  # rule name, pattern id, or interceptor-failure:<stage>
     count: int
+    # Where it fired (server/tool, most frequent first) and when it last did — enough to judge
+    # a false positive before enforcing, without the log ever holding arguments (UX U14).
+    where: tuple[str, ...] = ()
+    last_ts: str | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +176,8 @@ def summarize(events: list[object]) -> Summary:
     )
 
     counts: Counter[tuple[str, bool, str]] = Counter()
+    where: dict[tuple[str, bool, str], Counter[str]] = {}
+    last: dict[tuple[str, bool, str], str] = {}
     observed_sessions: set[str] = set()
     for event in decisions:
         classified = _classify(event)
@@ -181,10 +187,18 @@ def summarize(events: list[object]) -> Summary:
         if observed and _str(event, "session"):
             observed_sessions.add(_str(event, "session"))
         for finding_id in _finding_ids(kind, _str(event, "reason_id")):
-            counts[(kind, observed, finding_id)] += 1
+            key = (kind, observed, finding_id)
+            counts[key] += 1
+            where.setdefault(key, Counter())[
+                f"{_str(event, 'server') or '?'}/{_str(event, 'tool') or '?'}"] += 1
+            ts = _str(event, "ts")
+            if ts and ts > last.get(key, ""):
+                last[key] = ts
 
     findings = tuple(
-        Finding(kind=kind, observed=observed, id=fid, count=n)
+        Finding(kind=kind, observed=observed, id=fid, count=n,
+                where=tuple(t for t, _ in where[(kind, observed, fid)].most_common(3)),
+                last_ts=last.get((kind, observed, fid)))
         for (kind, observed, fid), n in sorted(
             counts.items(),
             # Observed first (the point of an observe run), then most frequent.
@@ -237,7 +251,14 @@ def _finding_rows(findings: list[Finding]) -> list[str]:
     rows = [(_VERBS[f.kind][0 if f.observed else 1], _safe(f.id), f.count) for f in findings]
     verb_w = max(len(r[0]) for r in rows)
     id_w = max(len(r[1]) for r in rows)
-    return [f"  {verb.ljust(verb_w)}  {fid.ljust(id_w)}  ×{n}" for verb, fid, n in rows]
+    lines = []
+    for (verb, fid, n), f in zip(rows, findings, strict=True):
+        context = ", ".join(_safe(w) for w in f.where)
+        if f.last_ts:
+            context += f"; last {_minute_utc(f.last_ts)}"
+        lines.append(f"  {verb.ljust(verb_w)}  {fid.ljust(id_w)}  ×{n}"
+                     + (f"  ({context})" if context else ""))
+    return lines
 
 
 def _minute_utc(ts: str | None) -> str:
