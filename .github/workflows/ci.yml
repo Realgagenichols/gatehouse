@@ -1,10 +1,11 @@
 name: CI
 
+# Manual only while this private repo has no Actions minutes left: pushes run nothing.
+# Run the same checks locally with scripts/ci-local.sh. To run here, use the Actions tab
+# ("Run workflow"). Restore the push/pull_request triggers when the repo goes public (standard
+# runners are free for public repos).
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

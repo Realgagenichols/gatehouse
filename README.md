@@ -134,6 +134,10 @@ uv run ruff check .
 (cd bench/poison-garden && uv run --package poison-garden pytest)
 ```
 
+`scripts/ci-local.sh` runs everything CI runs (suite, bench and corpus checks on Python 3.12 and
+3.13) on your machine; `--quick` is the fast inner loop, `--linux` adds a Linux run in Docker. CI
+on GitHub is manual-only for now (Actions tab → Run workflow).
+
 On macOS, keep the virtualenv outside an iCloud-synced folder (see `tasks/lessons.md` L1).
 
 gatehouse merges four earlier projects — frisk, tollbooth, claude-dlp-guard and poison-garden —
