@@ -114,8 +114,10 @@ directory is private (0700) and the agent is not allowed to read it without aski
 - **A damaged audit log is never reported as intact**, but when the chain is recovered after
   corrupted lines, `audit verify` cannot tell how many events those lines replaced. Deleting
   events from the end of a log is only detectable against a head you recorded elsewhere.
-- **In non-interactive `claude -p` runs an `ask` becomes a deny** (Claude Code's rule), so a
-  read of a restricted file fails instead of prompting.
+- **Where Claude Code cannot ask you, gatehouse blocks instead.** In `auto`, `dontAsk` and
+  `bypassPermissions` modes Claude Code approves a hook's question without showing it to you, and
+  non-interactive `claude -p` runs deny it; so a read the read guard would ask about is blocked,
+  with the exact `gatehouse allow <path>` command to run if you want agents to read it.
 - **Cursor** runs through the gateway; its support is not yet verified against Cursor itself.
 
 ## For maintainers: the benchmark

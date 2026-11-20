@@ -14,3 +14,13 @@
    the call PROCEEDS (fail-open) unless `onFailure: "block"` (v2.1.295+). Exit 2 blocks.
 5. Matcher "*" / "" / omitted = all tools. MCP tools: `mcp__<server>__<tool>`.
 6. Hooks merge across user / project / local / managed settings. CLAUDE_CONFIG_DIR relocates ~/.claude.
+
+## Observed on a real install (live trial, 2026-11-20) — these override the docs above
+
+7. **In `auto` permission mode a hook's "ask" is approved without showing the user anything.**
+   The hook input carries `permission_mode` (`"auto"` observed). gatehouse therefore turns an ask
+   into a deny in `auto`, `dontAsk` and `bypassPermissions` modes and names `gatehouse allow`.
+8. **Hook changes in settings.json take effect in the running session** — no restart was needed
+   (the first tool call after `gatehouse setup` was already checked).
+9. A deny's reason is shown to the user as `PreToolUse:<Tool> hook error: <reason>`.
+10. Commands the user types with `!` are not tool calls; PreToolUse hooks do not see them.
