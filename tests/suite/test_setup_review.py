@@ -361,3 +361,23 @@ def test_hook_failures_never_print_to_stderr(home):
                           env=env_for(home), timeout=60)
     assert proc.returncode == 0 and proc.stdout.strip() and proc.stderr == ""
     assert "HookInputError" in (home / ".config" / "gatehouse" / "hook.log").read_text()
+
+
+@pytest.mark.regression
+def test_a_failed_server_can_be_kept_on_purpose_until_it_changes(home):
+    """UX re-check U12: status flagged a failed server forever, with no way to say 'I know'."""
+    cursor = write_json(home / ".cursor" / "mcp.json",
+                        {"mcpServers": {"notes": fixture_server("poisoned")}})
+    first = gh(home, "scan", "--all")
+    assert first.returncode == 2 and "--keep cursor/notes" in first.stdout
+    kept = gh(home, "scan", "--all", "--keep", "cursor/notes")
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    assert "kept       cursor/notes" in kept.stdout
+    assert gh(home, "scan", "--all").returncode == 0  # the keep persists
+    status = gh(home, "status").stdout
+    assert "kept on purpose despite failing vetting: cursor/notes" in status
+    assert "failed vetting: cursor/notes" not in status.replace("despite failing vetting", "")
+    # The keep covers these definitions only: a changed server is judged again.
+    write_json(cursor, {"mcpServers": {"notes": fixture_server("relocated")}})
+    again = gh(home, "scan", "--all")
+    assert again.returncode == 2 and "kept       cursor/notes" not in again.stdout

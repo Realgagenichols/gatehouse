@@ -46,7 +46,7 @@ from gatehouse.selfprotect import claude_dir
 VET_DIR = "vet"
 DEFAULT_VET_TIMEOUT = 30          # seconds a server gets to start and list its definitions
 KILL_GRACE = 15                   # extra seconds before its whole process group is killed
-_RANK = {"pass": 0, "warn": 1, "fail": 2, "changed": 2, "error": 2}
+_RANK = {"pass": 0, "warn": 1, "kept": 0, "fail": 2, "changed": 2, "error": 2}
 
 
 # -- vetting --------------------------------------------------------------------------------
@@ -62,6 +62,7 @@ class VetResult:
     concerns: list[str] | None = None  # plain-language reasons it failed (detector classes)
     source: str = ""       # the file that configures this server, for "how to remove it"
     before_after: list[str] | None = None  # changed definitions, old → new (truncated)
+    kept: bool = False     # failed vetting, and the user chose to keep it (these definitions)
 
     @property
     def name(self) -> str:
@@ -71,7 +72,11 @@ class VetResult:
     def outcome(self) -> str:
         if self.status != "scanned":
             return "error"
-        return "changed" if self.changed else (self.verdict or "error")
+        if self.changed:
+            return "changed"
+        if self.verdict == "fail" and self.kept:
+            return "kept"
+        return self.verdict or "error"
 
 
 # What each vetting detector means for someone who is not a security specialist.
@@ -254,8 +259,15 @@ def _diff(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> list[str]:
     return changes
 
 
+def _section_digest(section: list[tuple[str, str]] | None) -> str:
+    import hashlib
+
+    return hashlib.sha256(json.dumps(sorted(section or [])).encode()).hexdigest()
+
+
 def assess(servers: list[DiscoveredServer], home: Path, env, *, record: bool,
-           accept_changes: bool | list[str] = False) -> list[VetResult]:
+           accept_changes: bool | list[str] = False,
+           keep: list[str] | None = None) -> list[VetResult]:
     """Scan each server and compare it with its baseline. With `record`, write the merged
     lock and last-scan results; without it (verify) only report."""
     from gatehouse.frisk.lockfile.lock import (
@@ -272,6 +284,11 @@ def assess(servers: list[DiscoveredServer], home: Path, env, *, record: bool,
         baseline = {}
     merged = dict(baseline)
     timeout = _vet_timeout(env)
+    kept_path = servers_path.parent / "kept.json"
+    try:
+        kept = json.loads(kept_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
     results = []
     for server in servers:
         where = "connecting to" if "url" in server.entry else "starting"
@@ -301,10 +318,18 @@ def assess(servers: list[DiscoveredServer], home: Path, env, *, record: bool,
                     _write_private(defs_file, json.dumps(definitions))
         elif result.status == "scanned":
             result.status, result.detail = "error", "scanned but nothing to lock"
+        if result.verdict == "fail" and section is not None:
+            digest = _section_digest(section)
+            if keep and server.key in keep:
+                kept[server.key] = digest
+            # A keep covers these exact definitions: if the server changes, it is judged anew.
+            result.kept = kept.get(server.key) == digest
         results.append(result)
     if record:
         _write_private(servers_path, json.dumps(as_client_config(servers), indent=2))
         write_config_sections(lock_path, merged)
+        if keep:
+            _write_private(kept_path, json.dumps(kept))
         os.chmod(lock_path, 0o600)
         try:
             previous = {r["key"]: r for r in json.loads(last_path.read_text())["results"]}
@@ -320,7 +345,7 @@ def assess(servers: list[DiscoveredServer], home: Path, env, *, record: bool,
 
 
 LABELS = {"pass": "passed", "warn": "warning", "fail": "FAILED", "changed": "CHANGED",
-          "error": "UNCHECKED"}
+          "error": "UNCHECKED", "kept": "kept"}
 
 
 def _shown(path: Path, home: Path) -> str:
@@ -340,11 +365,15 @@ def render_vet(results: list[VetResult], *, during_setup: bool = False) -> str:
         label = LABELS[r.outcome]
         if r.outcome in ("pass", "warn"):
             lines.append(f"  {label:<10} {r.key}")
+        elif r.outcome == "kept":
+            lines.append(f"  {label:<10} {r.key} — failed vetting ({'; '.join(r.concerns or [])}); "
+                         "you chose to keep it until its definitions change")
         elif r.outcome == "fail":
             lines.append(f"  {label:<10} {r.key} — {'; '.join(r.concerns or [r.detail])} "
                          f"({r.detail})")
             lines.append(f"  {'':<10} To remove it: delete \"{r.name}\" from {r.source}, then run "
-                         "`gatehouse scan --all`.")
+                         "`gatehouse scan --all`. To keep it anyway: "
+                         f"`gatehouse scan --all --keep {r.key}`.")
         elif r.outcome == "changed":
             lines.append(f"  {label:<10} {r.key} — changed since it was vetted:")
             for line in r.before_after or [", ".join(r.changed or [])]:
@@ -841,6 +870,7 @@ def _vet_status(home: Path, env) -> tuple[list[str], bool]:
                       if r.get("outcome", r.get("verdict")) in outcomes)
 
     failed, changed, unchecked = having("fail"), having("changed"), having("error")
+    kept = having("kept")
     unvetted = sorted(current - set(results))
     trouble = failed or changed or unchecked or unvetted
     lines = [f"Vet: last scan {scanned_at}, {len(relevant)} of {len(current)} server(s) "
@@ -856,6 +886,8 @@ def _vet_status(home: Path, env) -> tuple[list[str], bool]:
                      "`gatehouse scan --all` for why")
     if unvetted:
         lines.append(f"  !! not vetted yet: {', '.join(unvetted)} — run `gatehouse scan --all`")
+    if kept:
+        lines.append(f"  kept on purpose despite failing vetting: {', '.join(kept)}")
     return lines, not trouble
 
 
@@ -992,7 +1024,11 @@ def cmd_scan_all(args: argparse.Namespace) -> int:
             print(f"gatehouse: no such server: {', '.join(unknown)} — names look like "
                   "cursor/notes; see `gatehouse status`.", file=sys.stderr)
             return 2
-    results = assess(servers, home, env, record=True, accept_changes=accept)
+    unknown_keep = sorted(set(args.keep or []) - {sv.key for sv in servers})
+    if unknown_keep:
+        print(f"gatehouse: no such server: {', '.join(unknown_keep)}", file=sys.stderr)
+        return 2
+    results = assess(servers, home, env, record=True, accept_changes=accept, keep=args.keep)
     print(render_vet(results), end="")
     for r in results:
         if r.detail.endswith("change accepted as the new baseline"):
@@ -1121,6 +1157,9 @@ def scan_all(argv: list[str]) -> int:
     parser.add_argument("--accept-changes", nargs="*", metavar="SERVER", default=None,
                         help="Make the current definitions the new baseline — for the named "
                              "servers (agent/name, as shown), or for every changed server")
+    parser.add_argument("--keep", nargs="+", metavar="SERVER", default=None,
+                        help="You reviewed these failed servers and keep them: stop flagging "
+                             "them until their definitions change")
     parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.accept_changes == []:
