@@ -381,3 +381,7 @@ def test_a_failed_server_can_be_kept_on_purpose_until_it_changes(home):
     write_json(cursor, {"mcpServers": {"notes": fixture_server("relocated")}})
     again = gh(home, "scan", "--all")
     assert again.returncode == 2 and "kept       cursor/notes" not in again.stdout
+    # Accepting the change makes the new definitions the baseline — they still fail, and the
+    # old keep (for the old definitions) must not cover them.
+    accepted = gh(home, "scan", "--all", "--accept-changes", "cursor/notes")
+    assert accepted.returncode == 2 and "FAILED     cursor/notes" in accepted.stdout
