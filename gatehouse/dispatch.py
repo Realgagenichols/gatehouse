@@ -198,9 +198,14 @@ def _audit_decision(config_path: str, event: Mapping[str, object], stage: str,
 
     reason_id = "settings-file" if "settings" in verdict.reason else (
         "gatehouse-config" if stage == "self-protection" else "sensitive-file")
+    # Record what happened, not what the stage wanted: where Claude Code cannot ask, an ask is
+    # turned into a block (see _cannot_ask), and the report must count it as a block.
+    decision = verdict.decision
+    if decision == "ask" and event.get("permission_mode") in NO_PROMPT_MODES:
+        decision = "deny"
     record_suite_decision(config_path, dict(event),
                           stage="self-protection" if stage == "self-protection" else "read-guard",
-                          decision=verdict.decision, reason_id=reason_id)
+                          decision=decision, reason_id=reason_id)
 
 
 def _stage(name: str, fn, *args) -> selfprotect.Verdict | None:

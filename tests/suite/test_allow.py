@@ -42,6 +42,24 @@ def test_allowing_a_file_stops_the_auto_mode_block(home, tmp_path, capsys):
     assert dispatch.run_pre(cfg(home), read_event(secret), home, {}) is None
 
 
+@pytest.mark.regression
+def test_the_audit_counts_an_auto_mode_block_as_a_block(home, tmp_path, capsys):
+    """Live trial report: 'Read guard asked ×2' when one of the two had in fact been blocked."""
+    path = cfg(home)
+    with open(path, "a") as fh:
+        fh.write(f"audit:\n  log: {home / '.config' / 'gatehouse' / 'audit.jsonl'}\n")
+    secret = tmp_path / "customers.csv"
+    secret.write_text(SSNS)
+    dispatch.run_pre(path, read_event(secret, mode="auto"), home, {})
+    other = tmp_path / "other.csv"
+    other.write_text(SSNS)
+    dispatch.run_pre(path, read_event(other, mode="default"), home, {})
+    capsys.readouterr()
+    assert main(["report"]) == 0
+    out = capsys.readouterr().out
+    assert "Read guard asked ×1" in out and "Read guard blocked ×1" in out, out
+
+
 def test_allowing_a_folder_covers_everything_in_it(home, tmp_path):
     folder = tmp_path / "fixtures"
     (folder / "deep").mkdir(parents=True)
