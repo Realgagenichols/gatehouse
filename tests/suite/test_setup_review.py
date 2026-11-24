@@ -398,3 +398,26 @@ def test_an_app_with_no_mcp_servers_is_not_called_unprotected(home):
     out = gh(home, "status")
     assert "claude-desktop  no MCP servers — nothing to protect" in out.stdout
     assert "NOT PROTECTED" not in out.stdout and out.returncode == 0
+
+
+@pytest.mark.regression
+def test_setup_updates_a_built_in_rule_with_a_known_fix(home):
+    """Live trial: the installed force-push rule matched `git push … && uv … --force`. The fix
+    must reach a config an earlier setup wrote — via status (tells) and setup (applies)."""
+    from gatehouse.tollbooth.starter import _CURRENT, SUPERSEDED, _yaml_str
+
+    gh(home, "setup", "--yes", "--skip-scan")
+    cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
+    [old] = SUPERSEDED["force-push"]
+    cfg.write_text(cfg.read_text().replace(_yaml_str(_CURRENT["force-push"]), _yaml_str(old))
+                   + "# mine\n")
+    status = gh(home, "status")
+    assert status.returncode == 1 and "force-push have a fixed version" in status.stdout
+    plan = gh(home, "setup", "--dry-run").stdout
+    assert "update built-in rule(s) force-push" in plan
+    out = gh(home, "setup", "--yes", "--skip-scan")
+    assert out.returncode == 0 and "updated built-in rule(s) force-push" in out.stdout
+    assert "# mine" in cfg.read_text() and _yaml_str(old) not in cfg.read_text()
+    assert "fixed version" not in gh(home, "status").stdout
+    backups = list((home / ".config" / "gatehouse" / "backups").glob("claude-code-*.yaml"))
+    assert backups and _yaml_str(old) in backups[0].read_text()

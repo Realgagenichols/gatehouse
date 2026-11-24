@@ -487,7 +487,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     repairing = {u.client for u in chores if u.repair}
     refused = any(cp.status in ("refuse", "broken") and cp.client.name not in repairing
                   for cp in plan.clients)
-    work = todo or any(u.repair or u.route for u in chores)
+    work = todo or any(u.work for u in chores)
     if to_vet:
         print(f"\nVetting: {len(to_vet)} MCP server(s) will be started {_sandbox_note()}:")
         print("  " + ", ".join(s.key for s in to_vet))
@@ -527,7 +527,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
     print(_summary(home, env, [cp.client.name for cp in todo]
-                   + [u.client for u in chores if (u.repair or u.route)
+                   + [u.client for u in chores if u.work
                       and u.client not in {cp.client.name for cp in todo}]))
     return 1 if refused else 0
 
@@ -572,10 +572,16 @@ class Upkeep:
     route: dict | None = None       # name -> original client entry (movable)
     kept: list[tuple[str, str]] | None = None  # (name, why it stays outside)
     repair: bool = False            # the wired gatehouse binary is gone
+    rules: list[str] | None = None  # built-in rules whose pattern has a known fix
+
+    @property
+    def work(self) -> bool:
+        return bool(self.repair or self.route or self.rules)
 
 
 def upkeep(home: Path, env) -> list[Upkeep]:
     from gatehouse.tollbooth.onboard import _classify_entries
+    from gatehouse.tollbooth.starter import outdated_rules
 
     out = []
     for w in wiring(home, env):
@@ -593,7 +599,8 @@ def upkeep(home: Path, env) -> list[Upkeep]:
                 movable, kept = _classify_entries(entries)
                 item.route = {n: entries[n] for n in movable}
                 item.kept = [(n, why) for n, why in kept if why != "disabled"]
-        if item.repair or item.route or item.kept:
+        item.rules = outdated_rules(w.config) or None
+        if item.work or item.kept:
             out.append(item)
     return out
 
@@ -614,6 +621,10 @@ def render_upkeep(items: list[Upkeep], home: Path) -> str:
         for server, why in u.kept or []:
             lines.append(f"{u.client}: {server} stays outside the firewall — {why} "
                          f"({name} config)")
+        if u.rules:
+            lines.append(f"{u.client}: update built-in rule(s) {', '.join(u.rules)} to the fixed "
+                         "version (it could match a flag from the next command in a chain)\n"
+                         f"  modify  {_shown(u.config, home)}  (only those patterns)")
     return "\n".join(lines) + ("\n" if lines else "")
 
 
@@ -661,6 +672,17 @@ def apply_upkeep(items: list[Upkeep], home: Path, env, binary: str) -> list[str]
     gdir = config_dir(home, env)
     done = []
     for u in items:
+        if u.rules:
+            import shutil
+
+            from gatehouse.tollbooth.starter import upgrade_rules
+
+            gdir.joinpath("backups").mkdir(parents=True, exist_ok=True, mode=0o700)
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            shutil.copy2(u.config, gdir / "backups" / f"{u.config.stem}-{stamp}.yaml")
+            updated = upgrade_rules(u.config, u.rules)
+            if updated:
+                done.append(f"{u.client}: updated built-in rule(s) {', '.join(updated)}")
         if not (u.repair or u.route):
             continue
         backup(u.path, f"upkeep.{u.client}", gdir / "backups")
@@ -945,6 +967,10 @@ def cmd_status(_args: argparse.Namespace) -> int:
                   + ("run `gatehouse setup`" if outside.route else "see `gatehouse setup`"))
             continue
         print(f"  {s.client:<15} protected ({how}), mode: {mode}")
+        if outside and outside.rules:
+            healthy = False
+            print(f"  {'':<15} !! built-in rule(s) {', '.join(outside.rules)} have a fixed "
+                  "version — run `gatehouse setup` to update them")
         health = _health_line(s.config, home)
         if health:
             healthy = False

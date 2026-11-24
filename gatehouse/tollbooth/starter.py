@@ -21,6 +21,13 @@ from gatehouse.tollbooth.policy import KNOWN_RULE_DESCRIPTIONS
 # (backslashes literal; a ' is escaped as '' by the renderer). What each rule
 # guards against is its `description` — policy.KNOWN_RULE_DESCRIPTIONS, shown
 # to the user when the rule fires.
+
+# The rest of ONE shell command: quoted strings are skipped whole (a `;` in a quoted header or an
+# `&` in a URL stays inside the command), and an unquoted `&&`, `||`, `;` or `|` ends it. Rules
+# use this instead of `.*` so a flag in the NEXT command cannot complete a match (live trial,
+# 2026-11-23: `git push … && uv tool install --force` read as a force-push).
+_SAME_COMMAND = r"""(?:'[^']*'|"[^"]*"|(?!&&|\|\||;|\|)[^'"])*"""
+
 _RULES: tuple[tuple[str, str, str, str, str], ...] = (
     (
         "no-pipe-to-shell", "deny", "Bash", "command",
@@ -49,7 +56,8 @@ _RULES: tuple[tuple[str, str, str, str, str], ...] = (
     ),
     (
         "force-push", "require-approval", "Bash", "command",
-        r"\bgit\s+(-\S+(\s+[^-\s]\S*)?\s+)*push\b.*(\s--force\b|\s-f\b|\s\+\S)",
+        r"\bgit\s+(-\S+(\s+[^-\s]\S*)?\s+)*push\b" + _SAME_COMMAND
+        + r"(\s--force\b|\s-f\b|\s\+\S)",
     ),
     (
         "curl-upload", "require-approval", "Bash", "command",
@@ -61,14 +69,88 @@ _RULES: tuple[tuple[str, str, str, str, str], ...] = (
         # is not loopback. (A remote host written WITHOUT a scheme next to a
         # quoted "localhost" still slips through — a tripwire, not a boundary.)
         # (?s): continuations and multi-line scripts are one command string.
+        # Every look-ahead stays inside the curl command itself (_SAME_COMMAND):
+        # `curl … && tar -T list` is not an upload (live trial, 2026-11-23).
+        r"(?is)\bcurl\b(?=" + _SAME_COMMAND
+        + r"(\s(-d|--data(-binary|-raw|-urlencode)?)\s*@|\s-F\s*\S*=@|\s(-T|--upload-file)\s))"
+        r"((?=" + _SAME_COMMAND
+        + r"https?://(?!(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))"
+        r"|(?!" + _SAME_COMMAND
+        + r"[\s'\"](https?://)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))",
+    ),
+)
+
+STARTER_RULE_NAMES: tuple[str, ...] = tuple(rule[0] for rule in _RULES)
+
+# Built-in rule patterns that shipped with a known flaw. A config written by an earlier setup
+# still carries them (setup copies the rules in); `gatehouse setup` offers to replace exactly
+# those patterns with the current ones and touches nothing else in the file.
+SUPERSEDED: dict[str, tuple[str, ...]] = {
+    # 0.5.0: `.*` ran past `&&` — `git push … && uv tool install --force` read as a force-push.
+    "force-push": (
+        r"\bgit\s+(-\S+(\s+[^-\s]\S*)?\s+)*push\b.*(\s--force\b|\s-f\b|\s\+\S)",
+    ),
+    "curl-upload": (
         r"(?is)\bcurl\b(?=.*(\s(-d|--data(-binary|-raw|-urlencode)?)\s*@|\s-F\s*\S*=@"
         r"|\s(-T|--upload-file)\s))"
         r"((?=.*https?://(?!(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))"
         r"|(?!.*[\s'\"](https?://)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#'\"\s]|$)))",
     ),
-)
+}
+_CURRENT = {name: regex for name, _action, _tool, _field, regex in _RULES}
 
-STARTER_RULE_NAMES: tuple[str, ...] = tuple(rule[0] for rule in _RULES)
+
+def outdated_rules(path: Path) -> list[str]:
+    """Built-in rules in this config that still use a pattern with a known fix."""
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    rules = ((data.get("policy") or {}).get("rules")) if isinstance(data, dict) else None
+    found = []
+    for rule in rules if isinstance(rules, list) else []:
+        if not isinstance(rule, dict) or rule.get("name") not in SUPERSEDED:
+            continue
+        where = rule.get("where") if isinstance(rule.get("where"), dict) else {}
+        for matcher in where.values():
+            if isinstance(matcher, dict) and matcher.get("regex") in SUPERSEDED[rule["name"]]:
+                found.append(rule["name"])
+    return found
+
+
+def upgrade_rules(path: Path, names: list[str]) -> list[str]:
+    """Replace each named rule's superseded pattern with the current one, as text — the user's
+    other rules, comments and settings stay exactly as they are. Validated before it replaces
+    the file; returns the names actually upgraded."""
+    import os
+    import tempfile
+
+    from gatehouse.tollbooth.config import load_config
+
+    path = Path(path)
+    original = path.read_text(encoding="utf-8")
+    updated, done = original, []
+    for name in names:
+        for old in SUPERSEDED.get(name, ()):
+            if _yaml_str(old) in updated:
+                updated = updated.replace(_yaml_str(old), _yaml_str(_CURRENT[name]), 1)
+                done.append(name)
+                break
+    if not done:
+        return []
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".yaml")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(updated)
+    try:
+        load_config(tmp)
+        if outdated_rules(Path(tmp)):
+            raise ValueError("a superseded pattern is still present")
+    except Exception:
+        os.unlink(tmp)
+        raise
+    os.chmod(tmp, path.stat().st_mode & 0o777)
+    os.replace(tmp, path)
+    return done
 
 
 def _servers_block(servers: dict[str, UpstreamConfig]) -> str:
