@@ -45,9 +45,13 @@ _RULES: tuple[tuple[str, str, str, str, str], ...] = (
     ),
     (
         "credential-file-cat", "require-approval", "Bash", "command",
-        r"(?i)\b(cat|less|more|head|tail|bat|cp|scp)\b[^|;&]*"
-        r"(\.ssh/id_[a-z0-9_]+\b(?!\.pub)|\.aws/credentials|\.env\b(?!\.(example|sample|template))"
-        r"|\.netrc|\.pgpass|\.kube/config)",
+        # The reader must be a COMMAND (line start, or after ; & | ( or a backtick, optionally
+        # behind sudo) and the path on the same line, starting like a path. Live trial
+        # (2026-11-24): the word "more" in a heredoc's prose, then Python's `o.env[...]` many
+        # lines later, read as `more .env`.
+        r"(?im)(?:^|[;&|(`])\s*(?:sudo\s+)?(cat|less|more|head|tail|bat|cp|scp)\b[^|;&\n]*"
+        r"(?<![\w.])(\.ssh/id_[a-z0-9_]+\b(?!\.pub)|\.aws/credentials"
+        r"|\.env\b(?!\.(example|sample|template))|\.netrc|\.pgpass|\.kube/config)",
     ),
     (
         "destructive-rm", "require-approval", "Bash", "command",
@@ -86,6 +90,12 @@ STARTER_RULE_NAMES: tuple[str, ...] = tuple(rule[0] for rule in _RULES)
 # still carries them (setup copies the rules in); `gatehouse setup` offers to replace exactly
 # those patterns with the current ones and touches nothing else in the file.
 SUPERSEDED: dict[str, tuple[str, ...]] = {
+    # 0.5.0: a reader word anywhere (even "more" in prose) plus `.env` anywhere later.
+    "credential-file-cat": (
+        r"(?i)\b(cat|less|more|head|tail|bat|cp|scp)\b[^|;&]*"
+        r"(\.ssh/id_[a-z0-9_]+\b(?!\.pub)|\.aws/credentials|\.env\b(?!\.(example|sample|template))"
+        r"|\.netrc|\.pgpass|\.kube/config)",
+    ),
     # 0.5.0: `.*` ran past `&&` — `git push … && uv tool install --force` read as a force-push.
     "force-push": (
         r"\bgit\s+(-\S+(\s+[^-\s]\S*)?\s+)*push\b.*(\s--force\b|\s-f\b|\s\+\S)",
