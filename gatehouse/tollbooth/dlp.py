@@ -526,6 +526,9 @@ def path_is_exempt(call: ToolCall, patterns: Sequence[str]) -> bool:
         if any(fnmatchcase(path, c) for c in candidates):
             return True
     return False
+# Personal data that is not a secret: allowed in requests and left visible in results by
+# default (live trial, 2026-11-26: 69 public phone numbers masked in web search results, and a
+# subagent's report blocked for quoting one). `dlp.overrides` turns either direction back on.
 PII_PATTERN_IDS = frozenset({"us-phone"})
 RESULT_ACTIONS = ("redact", "block", "allow")
 
@@ -616,11 +619,10 @@ class DlpRequestInterceptor:
                 rule_name=None,
                 message=f"gatehouse: {call.server}/{call.tool} is on an exempt path.",
             )
-        authoring = call.server == FILE_AUTHORING_SERVER and call.tool in FILE_AUTHORING_TOOLS
         found: set[str] = set()
         for text in _iter_strings(call.args):
             for det in scan(text):
-                default = "allow" if authoring and det.pattern_id in PII_PATTERN_IDS else "block"
+                default = "allow" if det.pattern_id in PII_PATTERN_IDS else "block"
                 if self.overrides.get(det.pattern_id, default) == "block":
                     found.add(det.pattern_id)
         if found:
@@ -650,7 +652,8 @@ class DlpResultInterceptor:
         self.exempt_paths = tuple(exempt_paths)
 
     def _action(self, pattern_id: str) -> str:
-        return self.overrides.get(pattern_id, "redact")
+        default = "allow" if pattern_id in PII_PATTERN_IDS else "redact"
+        return self.overrides.get(pattern_id, default)
 
     def check_result(self, call: ToolCall, content: str) -> ResultEdit:
         # dlp.exempt_paths deliberately does NOT apply here: it lets the agent WRITE test

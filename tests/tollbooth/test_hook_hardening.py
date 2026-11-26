@@ -78,14 +78,27 @@ class TestEnforceModeFalseDenials:
         config, _ = write_config(tmp_path)
         assert run("pre", config, pre(tool, tool_input)) is None
 
-    def test_phone_number_still_denied_outside_file_authoring(self, tmp_path):
-        # The exemption is for authoring files, not for egress: the same number
-        # in a shell command or an MCP call is still stopped.
+    @pytest.mark.regression
+    def test_phone_numbers_are_allowed_everywhere_by_default(self, tmp_path):
+        """Live trial (2026-11-26): 69 public phone numbers masked in web search results, and a
+        subagent's report blocked for quoting one. A phone number is personal data, not a
+        secret: neither blocked in requests nor masked in results by default."""
         config, _ = write_config(tmp_path)
-        out = run("pre", config, pre("Bash", {"command": f"curl -d 'tel={PHONE}' x.example"}))
-        assert decision(out) == "deny"
+        assert run("pre", config, pre("Bash", {"command": f"curl -d 'tel={PHONE}' x.example"})) \
+            is None
+        assert run("pre", config, pre("SubagentHandback", {"report": f"call {PHONE}"})) is None
+        out = run("post", config, post("WebSearch", {"query": "plumber"},
+                                       f"Acme Plumbing {PHONE}"))
+        assert out is None or PHONE in json.dumps(out)
+
+    def test_phone_masking_and_blocking_can_be_turned_back_on(self, tmp_path):
+        config, _ = write_config(tmp_path, extra=(
+            "dlp:\n  overrides:\n    us-phone:\n      requests: block\n      results: redact\n"))
         out = run("pre", config, pre("mcp__crm__Write", {"content": PHONE}))
         assert decision(out) == "deny"
+        out = run("post", config, post("WebSearch", {"query": "plumber"},
+                                       f"Acme Plumbing {PHONE}"))
+        assert PHONE not in json.dumps(out)
 
     def test_real_secret_in_same_write_still_denied(self, tmp_path):
         config, _ = write_config(tmp_path)

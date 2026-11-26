@@ -89,10 +89,11 @@ dlp:
     # A leaked private key is unsalvageable context — drop the whole result.
     private-key-pem:
       results: block
-    # Example: a CRM that legitimately handles phone numbers.
+    # Phone numbers are personal data, not secrets: allowed and left visible by default.
+    # To stop them leaving and mask them in what tools return:
     # us-phone:
-    #   requests: allow
-    #   results: allow
+    #   requests: block
+    #   results: redact
 
 # Plugins: extra checks declared as `module:factory` import specs.
 # They run AFTER the built-in policy and DLP stages, in the order listed, and

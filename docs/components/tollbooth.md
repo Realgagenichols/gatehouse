@@ -252,7 +252,7 @@ Enabled by default (`dlp.enabled: true`). Direction-aware: a detection in a tool
 | `password-assignment` | `password:`/`passwd:`/`pwd=` assignments |
 | `pan` | Payment cards (Visa/MC incl. 2-series/Amex/Discover), Luhn-validated |
 | `ssn` | US Social Security Numbers |
-| `us-phone` | US phone numbers (separators required) |
+| `us-phone` | US phone numbers (separators required) — personal data, not a secret: allowed and left visible unless you override it |
 
 Override per pattern and direction:
 
@@ -263,11 +263,12 @@ dlp:
     private-key-pem:
       results: block       # withhold the whole result instead of redacting
     us-phone:
-      requests: allow      # this CRM legitimately sends phone numbers
-      results: allow
+      requests: block      # phone numbers are allowed by default; this turns blocking on
+      results: redact
 ```
 
-Request actions: `block` (default) | `allow`. Result actions: `redact` (default) | `block` | `allow`. Unknown pattern ids or actions fail validation at startup.
+Request actions: `block` (default; `allow` for `us-phone`) | `allow`. Result actions: `redact`
+(default; `allow` for `us-phone`) | `block` | `allow`. Unknown pattern ids or actions fail validation at startup.
 
 ## Observe mode and `gatehouse report`
 
