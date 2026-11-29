@@ -127,10 +127,19 @@ def _call_default_is_real(match: re.Match[str]) -> bool:
     return any(_literal_is_real(text) for text in literals[1:])
 
 
+# Regex syntax after `password=`: a command that FINDS or HIDES passwords (sed/grep/perl), not one
+# that contains a password (live trial, 2026-11-28: a reviewer's redacting sed was blocked).
+_REGEX_SYNTAX = re.compile(
+    r"^\)|\[\^|\[\[:|\[[^\]]*[A-Za-z0-9]-[A-Za-z0-9][^\]]*\][+*?{]|\\[sSdDwWbB1-9]"
+)
+
+
 def _assignment_value_is_real(match: re.Match[str]) -> bool:
     """For key=value matches: reject masked/placeholder values and references
     to a secret held elsewhere (FP control; R17)."""
     value = match.group("value")
+    if _REGEX_SYNTAX.search(value):
+        return False
     # The character just before the value says whether (and how) it was quoted.
     quote = match.string[match.start("value") - 1 : match.start("value")]
     if _PLACEHOLDER.match(value):
