@@ -15,6 +15,19 @@ def _issuable_ssn(value: str) -> bool:
                 or group == "00" or serial == "0000")
 
 
+# Domains reserved for documentation and testing (RFC 2606, RFC 6761): no one's address lives
+# there. Live trial (2026-11-29): a usage docstring's `rep@acme.example` was flagged as
+# customer email addresses.
+_RESERVED_DOMAINS = ("example.com", "example.net", "example.org")
+_RESERVED_TLDS = (".example", ".test", ".invalid", ".localhost")
+
+
+def _personal_email(value: str) -> bool:
+    domain = value.rsplit("@", 1)[-1].lower()
+    return not (domain in _RESERVED_DOMAINS or domain.endswith(_RESERVED_TLDS)
+                or any(domain.endswith("." + d) for d in _RESERVED_DOMAINS))
+
+
 RULES: list[DetectionRule] = [
     DetectionRule(
         name="SSN_DASHED",
@@ -72,6 +85,7 @@ RULES: list[DetectionRule] = [
         min_matches=5,
         requires_context=["customer", "user", "member", "account", "patient", "employee"],
         human_description="Email addresses (in PII context)",
+        validator=lambda m, _code: _personal_email(m.group()),
     ),
     DetectionRule(
         name="KW_PII_IDENTIFIERS",

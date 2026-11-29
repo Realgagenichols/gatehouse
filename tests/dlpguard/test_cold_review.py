@@ -98,6 +98,26 @@ def test_sql_in_source_code_is_not_a_database_dump(tmp_path, name, text):
     assert not verdict.restricted_by_values, verdict.summary
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize("domain", ["acme.example", "example.com", "mail.example.org",
+                                    "corp.test", "nowhere.invalid", "box.localhost"])
+def test_addresses_at_reserved_domains_are_not_people(tmp_path, domain):
+    """Live trial (2026-11-29): a script's usage docstring — `rep@acme.example` five times,
+    near 'customer' and 'member' — was flagged as customer email addresses. RFC 2606/6761
+    reserve these domains for documentation and testing; no one's address lives there."""
+    path = tmp_path / "accounts.py"
+    path.write_text('"""Manage customer accounts.\n' + "".join(
+        f"    accounts.py add-member Acme rep{i}@{domain}\n" for i in range(5)) + '"""\n')
+    assert not evaluate_read(path).restricted_by_values
+
+
+def test_real_looking_addresses_in_the_same_place_still_count(tmp_path):
+    path = tmp_path / "accounts.py"
+    path.write_text('"""Manage customer accounts.\n' + "".join(
+        f"    accounts.py add-member Acme dana{i}@acmecorp.io\n" for i in range(5)) + '"""\n')
+    assert evaluate_read(path).restricted_by_values
+
+
 def test_a_real_sql_dump_is_still_restricted(tmp_path):
     path = tmp_path / "backup.sql"
     path.write_text(SCHEMA + ";\nINSERT INTO members (email, address) VALUES "
