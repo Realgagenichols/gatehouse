@@ -75,3 +75,31 @@ def test_read_guard_and_firewall_agree_on_which_ssns_are_real(tmp_path, ssn, rea
     path.write_text(f"customer number {ssn}\n" * 3)
     assert evaluate_read(path).restricted_by_values is real
     assert bool([d for d in scan(f"ssn {ssn}") if d.pattern_id == "ssn"]) is real
+
+
+SCHEMA = ("CREATE TABLE members (id INTEGER PRIMARY KEY, email TEXT NOT NULL, "
+          "phone_number TEXT, address TEXT)")
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("name", "text"), [
+    ("team.js", f"const SCHEMA = `{SCHEMA}`;\n"
+                "await db.prepare('INSERT INTO members (email, address) VALUES (?, ?)')"
+                ".bind(email, address).run();\n"),
+    ("accounts.py", f'SCHEMA = """{SCHEMA}"""\n'
+                    'db.execute("INSERT INTO members (email) VALUES (?)", (email,))\n'),
+])
+def test_sql_in_source_code_is_not_a_database_dump(tmp_path, name, text):
+    """Live trial (2026-11-29): an app's team.js — SQL naming an `email` column — was blocked
+    as a 'database dump with PII columns'. Column names in code are not anyone's data."""
+    path = tmp_path / name
+    path.write_text(text)
+    verdict = evaluate_read(path)
+    assert not verdict.restricted_by_values, verdict.summary
+
+
+def test_a_real_sql_dump_is_still_restricted(tmp_path):
+    path = tmp_path / "backup.sql"
+    path.write_text(SCHEMA + ";\nINSERT INTO members (email, address) VALUES "
+                    "('dana.lee@acmecorp.io', '12 Elm St');\n")
+    assert evaluate_read(path).restricted_by_values

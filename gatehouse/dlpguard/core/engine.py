@@ -16,6 +16,7 @@ import time
 from gatehouse.dlpguard.core.config import Policy, load_policy
 from gatehouse.dlpguard.core.extractors import extract_text, get_file_type
 from gatehouse.dlpguard.core.matching import (
+    CODE_EXTENSIONS,
     NOT_SECRET_SUFFIXES,
     count_term,
     filename_matches,
@@ -410,8 +411,11 @@ class ClassificationEngine:
         elif ext == ".sql":
             findings.extend(self._check_sql_dump(text_lower))
 
-        # Also check for SQL patterns in any file
-        if ext != ".sql" and ("insert into" in text_lower or "create table" in text_lower):
+        # Also check for SQL patterns in other data files — but not in source code, where a
+        # CREATE TABLE or parameterised INSERT names columns rather than holding anyone's data
+        # (live trial, 2026-11-29: an app's team.js was blocked as a "database dump").
+        if (ext != ".sql" and ext not in CODE_EXTENSIONS
+                and ("insert into" in text_lower or "create table" in text_lower)):
             findings.extend(self._check_sql_dump(text_lower))
 
         return findings
