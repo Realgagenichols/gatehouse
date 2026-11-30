@@ -603,7 +603,9 @@ class AuditLogger:
                 # Atomic: a hook process reading the marker outside the lock must see the
                 # old digest or the new one, never an emptied file (cold review I1).
                 tmp = marker.with_name(f".{marker.name}.{os.getpid()}")
-                tmp.write_text(config_digest, encoding="ascii")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "w", encoding="ascii") as handle:
+                    handle.write(config_digest)
                 os.replace(tmp, marker)
         except OSError:
             pass  # no index: the next call falls back to scanning the log

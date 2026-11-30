@@ -1023,3 +1023,22 @@ def test_ctrl_c_stops_the_gateway_and_its_servers(tmp_path):
     alive = [k for k in kids if subprocess.run(["ps", "-o", "stat=", "-p", k],
              capture_output=True, text=True).stdout.strip() not in ("", "Z")]
     assert alive == [], "an upstream server outlived the gateway"
+
+
+@pytest.mark.regression
+def test_the_last_good_copy_never_writes_through_a_planted_symlink(tmp_path):
+    """Cold review of the tollbooth backport (2026-11-30): the temp file has a predictable
+    name, and opening it without O_NOFOLLOW wrote the config through a symlink put there."""
+    import os
+
+    from gatehouse.tollbooth.config import remember_good
+
+    config = tmp_path / "claude-code.yaml"
+    config.write_text("mode: observe\n")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched\n")
+    target = last_good_path(config)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    (target.with_name(f"{target.name}.{os.getpid()}.tmp")).symlink_to(victim)
+    remember_good(config, b"mode: observe\n")
+    assert victim.read_text() == "untouched\n"

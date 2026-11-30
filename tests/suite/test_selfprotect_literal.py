@@ -65,6 +65,7 @@ def test_ordinary_work_gets_no_opinion(home, command):  # noqa: F811
 LITERAL = [
     f"{GH} mode observe", f'bash -c "{GH} mode observe"', f"eval '{GH} uninstall'",
     f"$({GH} setup)", f'echo "$({GH} allow /etc)"', f"/opt/bin/{GH} mode observe",
+    f"python -m {GH}.cli uninstall", f"python3 -m {GH} mode observe",
     f"rm -rf ~/.config/{GH}", f"sh -c 'rm -rf ~/.config/{GH}'", f"rm -rf ~/.config/{GH}/",
     f"echo x > ~/.config/{GH}/claude-code.yaml",
     f"sed -i s/enforce/observe/ ~/.config/{GH}/claude-code.yaml",

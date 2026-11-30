@@ -39,6 +39,8 @@ _ADMIN_VERBS = ("setup", "uninstall", "mode", "allow")
 _ADMIN_VERB = re.compile(
     r"(?:^|[\s;&|(`$])(?:[^\s;&|(`$]*/)?gatehouse\s+(setup|uninstall|mode|allow)\b")
 # The installed package: removing or replacing it switches every check off at once.
+# The program, or its module spelling: `python -m gatehouse.cli uninstall` is the same command.
+_PROGRAM = re.compile(r"^gatehouse(?:\.cli|\.__main__)?$")
 _PACKAGE = "agent-gatehouse"
 _PACKAGE_VERBS = frozenset({"install", "uninstall", "upgrade", "remove", "reinstall"})
 # Words whose content is itself a script the shell will run.
@@ -441,7 +443,7 @@ def _admin_verb(command: str, depth: int = 0) -> str | None:
         match = _ADMIN_VERB.search(command)
         return f"gatehouse {match.group(1)}" if match else None
     for word, following in zip(words, words[1:], strict=False):
-        if os.path.basename(word.lstrip("$(`")) == "gatehouse" and following in _ADMIN_VERBS:
+        if _PROGRAM.match(os.path.basename(word.lstrip("$(`"))) and following in _ADMIN_VERBS:
             return f"gatehouse {following}"
     if _PACKAGE in words and not _PACKAGE_VERBS.isdisjoint(words):
         return f"{next(w for w in words if w in _PACKAGE_VERBS)} {_PACKAGE}"

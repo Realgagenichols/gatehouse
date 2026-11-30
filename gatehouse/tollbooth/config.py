@@ -390,7 +390,9 @@ def remember_good(path: str | Path, current: bytes) -> None:
         except OSError:
             pass
         tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # O_EXCL|O_NOFOLLOW: a file or symlink planted at the predictable temp name must
+        # never be written through (cold review of the tollbooth backport, 2026-11-30).
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(current)
