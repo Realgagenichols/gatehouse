@@ -6,7 +6,7 @@
 #   scripts/ci-local.sh --linux    also run the suite on Linux in Docker (Docker must be running)
 #
 # Each Python version gets its own venv outside the repo (iCloud hides .pth files under
-# ~/Desktop — tasks/lessons.md L1), so this never disturbs the working .venv.
+# ~/Desktop), so this never disturbs the working .venv.
 set -uo pipefail
 
 cd "$(dirname "$0")/.."

@@ -34,7 +34,7 @@ def test_console_script_exists():
     assert CONSOLE_SCRIPT.exists(), (
         f"console script not found at {CONSOLE_SCRIPT}. "
         "Run `uv sync` with UV_PROJECT_ENVIRONMENT set outside ~/Desktop "
-        "(see tasks/lessons.md — hidden .pth files break the editable install)."
+        "(iCloud hides .pth files, which breaks the editable install)."
     )
 
 
@@ -73,7 +73,7 @@ def test_installed_console_script_can_import_its_own_package(tmp_path: Path):
     )
     assert "No module named 'poison_garden'" not in proc.stderr, (
         f"the console script cannot import its own package from cwd={tmp_path}; "
-        "the editable install is broken (hidden .pth — see tasks/lessons.md)"
+        "the editable install is broken (hidden .pth files?)"
     )
     assert proc.returncode == 0, proc.stderr
 

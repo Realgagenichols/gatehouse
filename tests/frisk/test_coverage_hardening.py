@@ -1,7 +1,7 @@
 """Regressions from the full-project review — every finding gets a test that reddens without
 its fix.
 
-Naming: H1..H9 map to the findings in `changes/coverage-and-sandbox-hardening/proposal.md`.
+Naming: H1..H9 are that review's findings.
 H1 is the one that mattered — detectors only ever saw `name`/`description`/`inputSchema`, so
 moving a payload into `title` or `annotations` scored zero findings.
 """
@@ -298,8 +298,8 @@ def test_h4_denylist_covers_the_stores_the_review_found_readable(subpath):
 @pytest.mark.parametrize("relpath", [".claude.json", ".zsh_history", ".ssh/id_rsa", ".zshrc"])
 def test_h4_denied_paths_are_actually_unreadable_under_the_profile(tmp_path, relpath):
     """Enforcement, not membership. Asserting a string is in a tuple stays green even if
-    build_profile stopped consuming the tuple — the project's own lessons file forbids
-    exactly that shortcut. A fake "real home" is used so no real secret is touched."""
+    build_profile stopped consuming the tuple — that shortcut is
+    exactly what this test refuses. A fake "real home" is used so no real secret is touched."""
     real_home = tmp_path / "real-home"
     secret = real_home / relpath
     secret.parent.mkdir(parents=True, exist_ok=True)

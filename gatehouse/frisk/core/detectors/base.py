@@ -86,7 +86,7 @@ class Rule:
 
 # JSON Schema's own vocabulary. These key names are written by the schema format, not by the
 # server author, so running prose rules over them would match the same words on every schema
-# ever published (tasks/lessons.md).
+# ever published.
 _SCHEMA_KEYWORDS = frozenset(
     {
         "$schema", "$ref", "$id", "$defs", "$comment", "definitions",

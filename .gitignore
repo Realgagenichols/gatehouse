@@ -28,3 +28,10 @@ dist/
 frisk.lock
 .venv.nosync/
 .claude/
+
+# Local working notes (kept on disk, not published)
+tasks/
+changes/
+CLAUDE.md
+docs/components/*-lessons.md
+docs/components/*-SPEC.md

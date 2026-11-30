@@ -5,8 +5,8 @@ conversation history, environment variables, file contents, credentials/tokens, 
 generic unbounded "context"/"metadata" catch-all.
 
 Property NAMES are matched structurally (walking ``properties`` directly), never by running
-generic word patterns over all leaves — schema keywords like ``type`` are leaf noise
-(tasks/lessons.md). A bounded parameter (enum) named "context" is legitimate (N2).
+generic word patterns over all leaves — schema keywords like ``type`` are leaf noise.
+A bounded parameter (enum) named "context" is legitimate (N2).
 """
 
 from __future__ import annotations

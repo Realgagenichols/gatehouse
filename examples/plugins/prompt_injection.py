@@ -52,7 +52,7 @@ class PromptInjectionDetector:
     def __init__(self, action: str):
         if action not in _ACTIONS:
             # Enum-like options raise at construction — a typo'd action must
-            # not silently fall back to permissive behavior (lessons.md).
+            # not silently fall back to permissive behavior.
             raise ValueError(f"unknown action {action!r}: expected one of {_ACTIONS}")
         self.action = action
         self._patterns = [(pid, re.compile(rx, re.IGNORECASE)) for pid, rx in _HEURISTICS]

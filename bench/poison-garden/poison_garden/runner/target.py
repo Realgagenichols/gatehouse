@@ -1,7 +1,7 @@
 """Scanner invocation — R5.
 
 The scanner is supplied by the user as a command template containing `{target}`. We never
-bundle, vendor, or special-case a scanner: that is the founding constraint (see CLAUDE.md).
+bundle, vendor, or special-case a scanner: that is the founding constraint.
 
 `{target}` expands to the argv needed to launch one specimen, which is more than one
 element — an interpreter plus a script path. So the template is `shlex.split` into argv

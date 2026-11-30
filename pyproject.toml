@@ -43,6 +43,8 @@ full = [
 
 [project.urls]
 Repository = "https://github.com/Realgagenichols/gatehouse"
+Issues = "https://github.com/Realgagenichols/gatehouse/issues"
+Security = "https://github.com/Realgagenichols/gatehouse/security/policy"
 
 [project.scripts]
 gatehouse = "gatehouse.cli:main"
@@ -89,4 +91,4 @@ packages = ["gatehouse"]
 
 [tool.hatch.build.targets.sdist]
 # uv.lock and [tool.uv.workspace] describe the dev workspace (incl. bench/), not a consumer build.
-exclude = ["bench", "tests", "docs/reviews", "tasks", "uv.lock"]
+exclude = ["bench", "tests", "uv.lock"]

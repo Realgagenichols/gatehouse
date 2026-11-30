@@ -631,7 +631,7 @@ class TestHookCli:
         [hook] = pre_entry["hooks"]
         assert hook["type"] == "command"
         # absolute paths: binary and config (emitted configs must work in
-        # the consumer's environment — lessons.md)
+        # the consumer's environment)
         command = hook["command"]
         assert " hook pre -c " in command
         assert str(good_config.resolve()) in command

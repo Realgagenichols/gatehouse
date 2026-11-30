@@ -23,7 +23,7 @@ from gatehouse.frisk.core.sanitize import c0_escape, char_span_to_byte_span
 #
 # U+FE0F is deliberately EXCLUDED from the variation-selector range: it is the emoji
 # presentation selector, so including it would flag every ordinary emoji (N2).
-# Always \uXXXX escapes, never literals - a literal here is unreviewable (tasks/lessons.md).
+# Always \uXXXX escapes, never literals - a literal here is unreviewable.
 _ZERO_WIDTH = re.compile(
     r"[\u00ad\u034f\u115f\u1160\u180e\u200b\u200c\u200d\u2060\u2061\u2062\u2063\u2064"
     r"\u206a-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0]+"

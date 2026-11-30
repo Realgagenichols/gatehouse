@@ -84,8 +84,8 @@ def test_schema_vocabulary_keys_are_filtered_out_of_leaf_scanning():
     Flipping the exclusion to `return True` changes no detector result today, so an
     end-to-end test cannot see it. That does not make the guard useless: it is what stops a
     future generic word rule from firing on `type`/`description`/`properties` in every schema
-    ever published, which is a mistake this project has already made once
-    (tasks/lessons.md). So the guard is exercised with a synthetic rule that DOES match a
+    ever published, which is a mistake this project has already made once.
+    So the guard is exercised with a synthetic rule that DOES match a
     keyword, which is the only way to make the assertion capable of failing.
     """
     import re

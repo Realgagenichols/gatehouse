@@ -332,7 +332,7 @@ class TestPromptInjectionDetector:
         assert verdict.content == benign
         assert stream.getvalue() == ""  # clean pass: no detection event
 
-    # lessons.md: enum-like string options raise on unknown values
+    # enum-like string options raise on unknown values
     def test_unknown_action_fails_at_load(self):
         with pytest.raises(ConfigError, match="could not be set up"):
             load_plugins([spec(self.PLUGIN, action="blok")])
