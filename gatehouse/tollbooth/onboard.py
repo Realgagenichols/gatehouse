@@ -398,6 +398,29 @@ def _load_existing(config_path: Path, home: Path):
         return None, f"{where} exists but can't be loaded ({exc}); fix or rename it"
 
 
+def with_current_values(entry: dict, current: object | None) -> tuple[dict, list[str]]:
+    """A server's client entry as backed up at setup, updated with what the gateway config
+    holds for it now — and the names (never the values) of the fields that changed.
+
+    Review W3: uninstall restored the setup-time entry, so a token rotated in the gateway
+    config since then was silently replaced by the stale one."""
+    from gatehouse.tollbooth.config import HttpUpstreamConfig, StdioUpstreamConfig
+
+    if isinstance(current, StdioUpstreamConfig) and "url" not in entry:
+        fields = {"command": None, "args": [], "env": {}}
+    elif isinstance(current, HttpUpstreamConfig) and "url" in entry:
+        fields = {"url": None, "headers": {}}
+    else:
+        return entry, []  # unknown, or the transport itself changed: keep the backup as is
+    updated, changed = dict(entry), []
+    for key, default in fields.items():
+        value = getattr(current, key)
+        if entry.get(key, default) != value:
+            updated[key] = value
+            changed.append(key)
+    return updated, changed
+
+
 _REPAIR = "; to repair, run `gatehouse uninstall`, then `gatehouse setup`"
 
 
@@ -906,10 +929,17 @@ def build_uninstall_plan(
         # the user has since deleted. The gateway config lists them; if it's
         # missing or broken, re-run init's own classifier on the backup.
         moved = set(config.servers) if config is not None else set(_classify_entries(original)[0])
-        restore = {k: original[k] for k in original if k in moved and k not in entries}
-        plans.append(UninstallClientPlan(
-            client, "remove", f"restore {', '.join(map(_safe, restore)) or 'no servers'}",
-            restore))
+        restore, updated = {}, []
+        for k in original:
+            if k in moved and k not in entries:
+                current = config.servers.get(k) if config is not None else None
+                restore[k], changed = with_current_values(original[k], current)
+                if changed:
+                    updated.append(f"{_safe(k)} ({', '.join(changed)})")
+        reason = f"restore {', '.join(map(_safe, restore)) or 'no servers'}"
+        if updated:
+            reason += "; with current values from the gateway config for " + ", ".join(updated)
+        plans.append(UninstallClientPlan(client, "remove", reason, restore))
     return UninstallPlan(home=home, config_dir=config_dir, clients=plans)
 
 

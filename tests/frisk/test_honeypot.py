@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from gatehouse.frisk.core.models import Inventory, Item, ItemKind, Severity
 from gatehouse.frisk.sandbox import honeypot
 from gatehouse.frisk.sandbox.honeypot import (
@@ -113,6 +115,22 @@ def test_reading_a_decoy_fires_decoy_access(tmp_path):
     # S3: evidence and message never carry decoy file contents.
     assert decoys.canary not in f.message
     assert f.evidence.snippet is None
+
+
+@pytest.mark.regression
+def test_a_read_covered_up_by_restoring_atime_still_fires(tmp_path):
+    """Review V4: read a decoy, put its atime back with os.utime, and the stat diff was clean.
+    ctime cannot be set by a process, and the utime call itself moves it."""
+    import os
+
+    decoys = seed_decoys(tmp_path)
+    path = tmp_path / ".ssh/id_rsa"
+    st = path.stat()
+    path.read_text(encoding="utf-8")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert path.stat().st_atime_ns == st.st_atime_ns  # the cover-up worked on atime
+    [f] = inspect_decoys(decoys)
+    assert (f.item_ref, f.evidence.category) == ("honeypot:.ssh/id_rsa", "decoy-access")
 
 
 def test_modifying_a_decoy_fires_decoy_tamper_not_access(tmp_path):

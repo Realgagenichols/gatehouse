@@ -149,7 +149,7 @@ async def test_oauth_valid_token_sends_bearer_no_browser(http_server, tmp_path, 
     monkeypatch.setattr(
         oauth.webbrowser, "open", lambda *a, **k: pytest.fail("browser opened")
     )
-    store = FileTokenStorage("remote")
+    store = FileTokenStorage("remote", server_url=http_server.url)
     await store.set_tokens(
         OAuthToken(access_token="valid-tok-123", token_type="Bearer", expires_in=3600)
     )

@@ -215,7 +215,7 @@ gatehouse gateway auth status       -c gateway.yaml   # shows token presence/exp
 gatehouse gateway auth logout remote                    # deletes the stored token
 ```
 
-Tokens are stored under `$XDG_DATA_HOME/tollbooth/oauth/<server>.json` (default `~/.local/share/...`), file mode `0600` in a `0700` directory. When the gateway runs, a valid token is used as-is and an expired one is **refreshed silently** — no browser. If no usable token remains (and refresh fails), that upstream **fails closed** with a clear message to re-run `gatehouse gateway auth login`; the gateway and other upstreams keep working. Access/refresh tokens are never written to logs, errors, or the audit log.
+Tokens are stored as plain JSON (like most CLI tools, not in the OS keychain) under `$XDG_DATA_HOME/gatehouse/oauth/<server>.json` (default `~/.local/share/gatehouse/...`), file mode `0600` in a `0700` directory, and bound to the server's address: a saved sign-in is never sent to a different URL. Self-protection keeps the agent from reading (without asking you) or writing that directory. When the gateway runs, a valid token is used as-is and an expired one is **refreshed silently** — no browser. If no usable token remains (and refresh fails), that upstream **fails closed** with a clear message to re-run `gatehouse gateway auth login`; the gateway and other upstreams keep working. Access/refresh tokens are never written to logs, errors, or the audit log.
 
 ## Policy rules
 
@@ -417,7 +417,7 @@ Stated plainly, because a security tool that overclaims is worse than one that d
 
 - **Prompt-injection detection is a reference, not production-grade.** The shipped detector proves the plugin interface; it matches a small set of instruction-override heuristics and *will* miss real attacks. Treat it as an integration example.
 - **tollbooth governs tool traffic, not the LLM API itself.** It does not see or modify model completions.
-- **Non-tool MCP traffic** (resources, prompts) is proxied transparently but **not yet scanned** — a later milestone.
+- **Only tools pass through the gateway.** A server's resources and prompts are not proxied, so a client using the gateway sees that server's tools only.
 - **Local, single-process.** No graphical UI and no hosted/multi-tenant deployment; tollbooth runs alongside the client.
 
 ## Architecture

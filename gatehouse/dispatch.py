@@ -213,6 +213,13 @@ def _stage(name: str, fn, *args) -> selfprotect.Verdict | None:
         return fn(*args)
     except Exception as exc:  # noqa: BLE001 — R35: a guard stage failing must not break the call
         log.error("gatehouse %s failed: %s", name, type(exc).__name__)
+        if name == "self-protection":
+            # Never silently off: an input that crashes the check would otherwise be a way
+            # past it (cold review C1). The user decides; where Claude Code cannot ask, the
+            # ask becomes a block like every other.
+            return selfprotect.Verdict(
+                "ask", "gatehouse could not finish checking whether this call touches gatehouse "
+                       "itself (an internal error, logged). Allow it?")
         return None
 
 

@@ -379,7 +379,7 @@ def emit_hooks_config(config_path: str | Path) -> dict:
     """The `.claude/settings.json` hooks block wiring Claude Code to the
     adapter. Validates the gateway config first — never emit a pointer to a
     broken setup. Paths are absolute and shell-quoted: hook commands run via
-    the shell in the client's environment, not ours (lessons.md)."""
+    the shell in the client's environment, not ours."""
     config_path = Path(config_path)
     load_config(config_path)
     return {"hooks": hook_entries(_gateway_command(), config_path.resolve())}

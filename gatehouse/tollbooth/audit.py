@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import uuid
 from collections.abc import Callable
@@ -94,6 +95,7 @@ TAIL_CHUNK = 64 * 1024
 # such an event follows them and links to the last valid event — and reports
 # them, so a recovery is never a silent repair.
 RECOVERY_EVENT = "chain-recovery"
+CONFIG_CHANGE_EVENT = "config-change"
 
 
 def _event_seq(line: str) -> int | None:
@@ -250,6 +252,12 @@ def verify_chain(path: str | Path, key: bytes | None = None) -> ChainHead:
                 f"line {lineno} of {shown} does not follow from the line before it (an "
                 "earlier event was changed, removed or moved)"
             )
+        if key is not None and not _mac_ok(line, key):
+            raise AuditError(
+                f"line {lineno} of {shown} is not signed with this key, or was changed after "
+                "it was written (a log kept with a key from before gatehouse signed each "
+                "event will not verify: archive it and start a new one)"
+            )
         prev = _line_digest(line, key)
         expected_seq = seq + 1
 
@@ -365,6 +373,9 @@ def _render_event(event: dict) -> list[str]:
         version = _safe(event.get("gateway_version", "?"))
         digest = _safe(event.get("config_digest", "?"))
         return [f"{ts}  session started — gateway {version}, config {digest[:12]}…"]
+    if kind == CONFIG_CHANGE_EVENT:
+        digest = _safe(event.get("config_digest", "?"))
+        return [f"{ts}  config changed mid-session — now {digest[:12]}…"]
     target = f"{_safe(event.get('server', '?'))}/{_safe(event.get('tool', '?'))}"
     reason = event.get("reason_id")
     suffix = f" ({_safe(reason)})" if reason else ""
@@ -405,6 +416,37 @@ def audit_key_from_env() -> bytes | None:
     return raw.encode("utf-8") if raw else None
 
 
+_MAC_SUFFIX = re.compile(r',"mac":"([0-9a-f]{64})"\}$')
+
+
+def _mac_key(key: bytes) -> bytes:
+    """A key of its own for per-line signatures, derived from the audit key, so the two uses
+    (chain links, line signatures) never share one."""
+    return hmac.new(key, b"gatehouse audit line signature", hashlib.sha256).digest()
+
+
+def _sign(line: str, key: bytes | None) -> str:
+    """With a key, append the line's own HMAC as its last field. The chain authenticates a line
+    only through the NEXT line's `prev`, so without this the newest event could be rewritten
+    and the log would still verify (review W4)."""
+    if key is None:
+        return line
+    mac = hmac.new(_mac_key(key), line.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f'{line[:-1]},"mac":"{mac}"}}'
+
+
+def _mac_ok(line: str, key: bytes) -> bool:
+    """Whether the line ends in a signature that matches it. A missing or malformed signature
+    is a failure: with a key, every line is signed (cold review W5 — accepting unsigned lines
+    let the newest one be rewritten without its signature)."""
+    match = _MAC_SUFFIX.search(line)
+    if match is None:
+        return False
+    body = line[: match.start()] + "}"
+    expected = hmac.new(_mac_key(key), body.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, match.group(1))
+
+
 def _line_digest(line: str, key: bytes | None) -> str:
     """Chain hash of one event line (no trailing newline), over UTF-8 bytes."""
     data = line.encode("utf-8")
@@ -437,7 +479,7 @@ class AuditLogger:
     ):
         if record not in ("metadata", "full"):
             # Enum-like options raise on unknown values at construction —
-            # a typo'd mode must not silently fall back (lessons.md).
+            # a typo'd mode must not silently fall back.
             raise ValueError(f"unknown audit record mode {record!r}")
         self._stream = stream
         self._lock = threading.Lock()
@@ -471,7 +513,7 @@ class AuditLogger:
         }
         # default=str: a payload value that isn't JSON-native must not
         # crash the trail (full mode records arbitrary tool args).
-        line = json.dumps(event, ensure_ascii=False, default=str)
+        line = _sign(json.dumps(event, ensure_ascii=False, default=str), self._key)
         self._stream.write(line + "\n")
         self._stream.flush()
         self._prev = _line_digest(line, self._key)
@@ -550,13 +592,27 @@ class AuditLogger:
         name = hashlib.sha256(self.session_id.encode("utf-8")).hexdigest()
         return Path(f"{self._path}.sessions") / name
 
-    def _mark_session_started(self) -> None:
+    def _mark_session_started(self, config_digest: str = "") -> None:
+        """The marker holds the config digest the session last recorded (empty in markers
+        written before config changes were tracked)."""
         marker = self._session_marker()
         try:
             marker.parent.mkdir(mode=0o700, exist_ok=True)
             marker.touch(mode=0o600)
+            if config_digest:
+                # Atomic: a hook process reading the marker outside the lock must see the
+                # old digest or the new one, never an emptied file (cold review I1).
+                tmp = marker.with_name(f".{marker.name}.{os.getpid()}")
+                tmp.write_text(config_digest, encoding="ascii")
+                os.replace(tmp, marker)
         except OSError:
             pass  # no index: the next call falls back to scanning the log
+
+    def _recorded_digest(self) -> str | None:
+        try:
+            return self._session_marker().read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            return None
 
     def _session_started(self) -> bool:
         """True if this session id already has a session-start in the log.
@@ -622,8 +678,23 @@ class AuditLogger:
             # After the write and before the lock is released: an index entry
             # never exists for a session-start that did not reach the log, and
             # the next process to take the lock always sees it.
-            then=self._mark_session_started if self._path is not None else None,
+            then=(lambda: self._mark_session_started(config_digest))
+            if self._path is not None else None,
         )
+        if self._path is None:
+            return
+        # A config that changes mid-session is recorded where it happens (review B1): the
+        # session-start digest alone would describe a policy no longer in force. Cheap check
+        # first (one small file read), then re-checked under the lock.
+        recorded = self._recorded_digest()
+        if recorded == "":
+            self._mark_session_started(config_digest)  # an older marker: adopt, no event
+        elif recorded is not None and recorded != config_digest:
+            self._emit(
+                {"event": CONFIG_CHANGE_EVENT, "config_digest": config_digest},
+                only_if=lambda: self._recorded_digest() not in (None, "", config_digest),
+                then=lambda: self._mark_session_started(config_digest),
+            )
 
     def suite_decision(self, *, stage: str, decision: str, reason_id: str, tool: str) -> None:
         """What a suite stage outside the firewall decided about a call (suite
@@ -663,7 +734,7 @@ class AuditLogger:
     ) -> None:
         if observed is not None:
             # Enum-like value at the trail's only writer: a typo must raise,
-            # never land in the tamper-evident log (lessons.md). And an observed
+            # never land in the tamper-evident log. And an observed
             # event was forwarded by definition — `decision` records that.
             if observed not in OBSERVED_OUTCOMES:
                 raise ValueError(

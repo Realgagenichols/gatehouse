@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -159,6 +160,9 @@ _SENSITIVE_HOME_SUBPATHS = (
     ".vscode",
     ".zed",
     "Library/Application Support/Claude",
+    # gatehouse's own sign-ins for remote MCP servers (OAuth tokens). The rest of
+    # `.local/share` stays readable, for the reason given at `.config` above.
+    ".local/share/gatehouse",
     # Package registries and language toolchains
     ".netrc",
     ".npmrc",
@@ -236,6 +240,8 @@ _RUNTIME_HOME_SUBPATHS = (
 _SENSITIVE_PATH_REGEXES = (
     r"/\.env($|\.[^/]*$)",
     r"/\.envrc$",
+    # aider's config and history (`.aider.conf.yml` can hold API keys), in home or a project.
+    r"/\.aider[^/]*$",
     r"/\.?[a-z0-9_]*_history$",
     r"/\.zsh_sessions/",
 )
@@ -267,9 +273,12 @@ def build_profile(fake_home: Path, real_home: Path) -> str:
         "/var/folders",
     ]
     write_allows = " ".join(f"(subpath {_sbpl_string(p)})" for p in write_roots)
+    # gatehouse's own config and sign-ins also live wherever XDG moves them (cold review I3).
+    xdg = [Path(os.environ[v]) / "gatehouse" for v in ("XDG_CONFIG_HOME", "XDG_DATA_HOME")
+           if os.path.isabs(os.environ.get(v) or "")]
     secret_denials = [
-        f"(deny file-read* (subpath {_sbpl_string(real_home / sub)}))"
-        for sub in _SENSITIVE_HOME_SUBPATHS
+        f"(deny file-read* (subpath {_sbpl_string(path)}))"
+        for path in [*(real_home / sub for sub in _SENSITIVE_HOME_SUBPATHS), *xdg]
     ]
     runtime_allows = [
         f"(allow file-read* (subpath {_sbpl_string(real_home / sub)}))"

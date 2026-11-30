@@ -67,6 +67,9 @@ class DecoyBaseline:
     atime_ns: int
     mtime_ns: int
     size: int
+    # Status-change time: no process can set it. Putting atime back with `os.utime` after a
+    # read still moves it, which is how a covered-up read shows (review V4).
+    ctime_ns: int = 0
 
 
 @dataclass(frozen=True)
@@ -104,7 +107,8 @@ def _pin_atime(path: Path) -> DecoyBaseline:
     st = path.stat()
     os.utime(path, ns=(0, st.st_mtime_ns))
     st = path.stat()
-    return DecoyBaseline(atime_ns=st.st_atime_ns, mtime_ns=st.st_mtime_ns, size=st.st_size)
+    return DecoyBaseline(atime_ns=st.st_atime_ns, mtime_ns=st.st_mtime_ns, size=st.st_size,
+                         ctime_ns=st.st_ctime_ns)
 
 
 def inspect_decoys(decoys: DecoySet) -> list[Finding]:
@@ -149,6 +153,18 @@ def inspect_decoys(decoys: DecoySet) -> list[Finding]:
                     Severity.HIGH,
                     "decoy-access",
                     "decoy credential file read during enumeration",
+                )
+            )
+        elif baseline.ctime_ns and st.st_ctime_ns != baseline.ctime_ns:
+            # Nothing but the server touches a decoy during a scan; resetting atime after a
+            # read is the usual reason, a permission or attribute change the other.
+            findings.append(
+                _finding(
+                    relpath,
+                    Severity.HIGH,
+                    "decoy-access",
+                    "decoy credential file's timestamps or attributes were changed during "
+                    "enumeration (how a read is covered up)",
                 )
             )
     return findings

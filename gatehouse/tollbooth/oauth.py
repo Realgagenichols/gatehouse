@@ -59,9 +59,16 @@ class TokenStorageError(Exception):
 
 def oauth_storage_dir() -> Path:
     """`$XDG_DATA_HOME/gatehouse/oauth` (default `~/.local/share/...`)."""
-    base = os.environ.get("XDG_DATA_HOME")
-    root = Path(base) if base else Path.home() / ".local" / "share"
+    # A relative value is invalid per the XDG spec and ignored, the same rule self-protection
+    # applies when it guards this directory (cold review I3).
+    base = os.environ.get("XDG_DATA_HOME") or ""
+    root = Path(base) if os.path.isabs(base) else Path.home() / ".local" / "share"
     return root / "gatehouse" / "oauth"
+
+
+def _same_address(saved: object, current: str) -> bool:
+    """Equal server addresses, ignoring a trailing slash."""
+    return isinstance(saved, str) and saved.rstrip("/") == current.rstrip("/")
 
 
 @dataclass
@@ -71,6 +78,7 @@ class _Stored:
     tokens: OAuthToken | None = None
     client_info: OAuthClientInformationFull | None = None
     obtained_at: str | None = None  # ISO-8601; set when tokens are written
+    server_url: str | None = None  # the address the sign-in was for; None in older stores
 
 
 class FileTokenStorage:
@@ -81,9 +89,12 @@ class FileTokenStorage:
     `auth login` path) treats such a store as absent so the flow overwrites it.
     """
 
-    def __init__(self, server_name: str, *, strict: bool = True):
+    def __init__(self, server_name: str, *, strict: bool = True, server_url: str | None = None):
         self.server_name = server_name
         self.strict = strict
+        # Tokens are bound to the address they were issued for: a store saved for one URL is
+        # never sent to another server that later takes the same name (review W6).
+        self.server_url = server_url
         self._dir = oauth_storage_dir()
         self._path = self._safe_path(server_name)
 
@@ -149,7 +160,16 @@ class FileTokenStorage:
                 raise TokenStorageError("credential store is not a JSON object")
             tokens = raw.get("tokens")
             client_info = raw.get("client_info")
+            saved_for = raw.get("server_url")
+            if self.server_url and _same_address(saved_for, self.server_url) is not True:
+                # An address that differs, or a store from before sign-ins were bound to one:
+                # either way it is not known to belong here (cold review W6).
+                raise TokenStorageError(
+                    "the saved sign-in is not for this server address; sign in again "
+                    f"with `gatehouse gateway auth login {self.server_name}`"
+                )
             return _Stored(
+                server_url=saved_for if isinstance(saved_for, str) else None,
                 tokens=OAuthToken.model_validate(tokens) if tokens else None,
                 client_info=(
                     OAuthClientInformationFull.model_validate(client_info)
@@ -194,6 +214,7 @@ class FileTokenStorage:
         self._dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self._dir, 0o700)  # enforce even if it pre-existed looser
         doc = {
+            "server_url": self.server_url or stored.server_url,
             "obtained_at": stored.obtained_at,
             "tokens": (
                 stored.tokens.model_dump(mode="json", exclude_none=True)
@@ -430,7 +451,7 @@ def build_oauth_provider(
         grant_types=["authorization_code", "refresh_token"],
         response_types=["code"],
     )
-    storage = FileTokenStorage(server_name, strict=not interactive)
+    storage = FileTokenStorage(server_name, strict=not interactive, server_url=http_url)
     if interactive:
         handlers = _LoopbackAuth(config.callback_port)
         redirect_handler, callback_handler = handlers.redirect, handlers.callback

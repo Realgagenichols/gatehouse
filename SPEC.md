@@ -13,8 +13,6 @@ gatehouse merges four standalone projects (originals untouched, in sibling folde
 | `gatehouse.dlpguard` | claude-dlp-guard 0.1.0 | Guard: classify a file before the agent reads it |
 | `bench/poison-garden` | poison-garden 0.1.0 | Bench: malicious-MCP corpus for measuring scanners — **separate distribution, not installed for end users** |
 
-Reviews that drove this spec: `docs/reviews/`.
-
 ## Users
 
 - **End user**: runs Claude Code, Claude Desktop or Cursor; wants protection without reading
@@ -181,7 +179,7 @@ status and `scan --all`.
 **R39** The README SHALL lead with a three-line quickstart (install, `gatehouse setup`,
 `gatehouse status`) and explain each component in one paragraph.
 
-### M4 — UX fixes (from docs/reviews/ux-2026-11-19.md)
+### M4 — UX fixes (from a usability review, 2026-11-19)
 
 **R40** Every ask/deny/notice gatehouse shows SHALL say what happened, why, and what the user can
 do, in plain words; it SHALL NOT name files, commands or components that do not exist (e.g.
@@ -257,6 +255,56 @@ asks before an agent reads it") and say "no sensitive data found" instead of a d
 Ctrl-C or EOF at any prompt SHALL exit cleanly ("Interrupted — nothing was changed.") and kill
 any server being vetted.
 
+### M5 — Open-source readiness (2026-11-29)
+
+Closes what a re-check of the four original component reviews found still open.
+
+**R59** Self-protection SHALL guard gatehouse's data directory (`$XDG_DATA_HOME/gatehouse`,
+which holds OAuth tokens) and the read guard's `extra_dirs` as it guards the config directory.
+Shell commands are matched on LITERAL spellings only (adjudicated 2026-11-30, option A):
+a command SHALL be denied when it spells out a protected path (absolute, `~/`, `$HOME/`,
+`${HOME}/`, the XDG variables; the spelling ending at a path boundary, so `gatehouse-old` is
+another directory), runs `gatehouse setup|uninstall|mode|allow` in command position (also
+inside a quoted script handed to a shell, `eval`, or `$(…)`), or changes the `agent-gatehouse`
+package with a package manager. When the hook runs as the installed program, writing to that
+program or its virtualenv SHALL be denied (file tools always; shell commands unless read-only).
+Ordinary work SHALL get no opinion: commit messages that mention verbs or phrases, `git
+diff|log|show|status|blame`, `grep -i`, installs into `~/.local`, dotfile setup in
+`~/.config` (corpus: tests/suite/test_selfprotect_literal.py). Changing directory first,
+globs, wrappers, commands aimed at a parent, `xargs` and run-time paths are documented
+residuals, pinned as strict xfails. A command over 128 KB SHALL be asked about; one run from
+inside a protected directory SHALL be a question (read-only commands in a rule-pack directory
+pass). An input that crashes the check SHALL make it ask, never allow. Relative `extra_dirs`
+SHALL be ignored by the read guard and self-protection alike.
+- GIVEN `sed -i … ~/.config/gatehouse/claude-code.yaml` WHEN checked THEN it is denied.
+- GIVEN `cat ~/.local/share/gatehouse/oauth/x.json` WHEN checked THEN it is denied.
+- GIVEN `git commit -m "docs: gatehouse mode notes"` WHEN checked THEN it gets no opinion.
+- GIVEN `cd ~/.config && sed -i … gatehouse/claude-code.yaml` WHEN checked THEN it gets
+  through (documented residual).
+
+**R60** When the firewall config's digest changes within a session, the audit log SHALL record
+one `config-change` event carrying the new digest.
+
+**R61** With an audit key set, every event SHALL carry its own HMAC (under a key derived from the
+audit key), and `audit verify` SHALL reject any line whose signature is missing, malformed or
+wrong, the newest line included. A keyed log from before signatures does not verify; the
+error says to archive it.
+
+**R62** A stored OAuth sign-in SHALL record the server address it was issued for, and SHALL
+never be sent to a different address; a sign-in saved before it was bound to an address SHALL
+be treated as absent (sign in again).
+
+**R63** `gatehouse uninstall` SHALL restore each server, including those routed after setup,
+with the values the gateway config holds for it now (command, args, env; url, headers),
+naming, never printing, the fields it updated.
+
+**R64** Secret detection SHALL ignore invisible characters inside a value (every Unicode format
+character, variation selectors, blank fillers), and redaction SHALL remove them with it.
+
+**R65** The vet sandbox SHALL deny reads of gatehouse's data directory (default
+`~/.local/share/gatehouse`, or under an absolute `$XDG_DATA_HOME`) and of aider's `.aider*` files, and SHALL report a decoy whose ctime changed as read, even if its atime was
+put back.
+
 ## Non-functional
 
 **N1** No component SHALL write a secret value to logs, audit, reports or stderr.
@@ -288,6 +336,7 @@ and last results, audit log, backups). Only the suite's setup/uninstall write cl
 - [x] **M2** Component hardening — R10–R24
 - [x] **M3** One-command setup — R30–R39, N1–N3
 - [x] **M4** UX fixes — R40–R58
+- [x] **M5** Open-source readiness — R59–R65
 
 ## Out of Scope
 
@@ -296,7 +345,8 @@ and last results, audit log, backups). Only the suite's setup/uninstall write cl
   vs document classification) — patterns are hardened in both instead.
 - Guarding `Bash` reads (`cat secret.txt`) in the read guard — tollbooth's post-hook redaction
   is the backstop.
-- Publishing to PyPI, the frisk playground site, Windows support.
+- The frisk playground site, Windows support. (Publishing to PyPI happens at launch, outside
+  the milestones.)
 
 ## Acceptance Criteria
 

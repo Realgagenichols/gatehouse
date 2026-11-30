@@ -197,3 +197,31 @@ class TestSecretReferences:
     )
     def test_literal_still_flagged(self, text):
         assert ids(scan(text)) == ["password-assignment"]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("invisible", ["\u200b", "\u200d", "\u2060", "\ufeff", "\u00ad",
+                                       "\ufe0f", "\U000e0020", "\u2066", "\u202c", "\u034f",
+                                       "\u3164"])
+def test_an_invisible_character_inside_a_key_does_not_hide_it(invisible):
+    """Review B2: one zero-width character split a key for every pattern."""
+    key = PROVIDER_KEYS["github-token/ghp"]
+    split = key[:10] + invisible + key[10:]
+    text = f"token is {split} ok"
+    [found] = scan(text)
+    assert found.pattern_id == "github-token"
+    assert text[found.start:found.end] == split  # the span covers the invisible char too
+    assert scan(f"plain{invisible}text, nothing secret") == []
+
+
+def test_the_invisible_set_covers_every_format_character():
+    """The class is generated, not hand-picked: a Unicode update that adds a Cf character
+    must show up here, not as a key that slips past."""
+    import sys
+    import unicodedata
+
+    from gatehouse.tollbooth.dlp import _INVISIBLE
+
+    missing = [hex(c) for c in range(sys.maxunicode + 1)
+               if unicodedata.category(chr(c)) == "Cf" and not _INVISIBLE.match(chr(c))]
+    assert missing == []

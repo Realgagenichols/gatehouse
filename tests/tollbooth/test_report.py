@@ -110,6 +110,14 @@ class TestSummarize:
         ]
         assert summarize(events).observed_digests == ("a" * 64,)
 
+    def test_a_digest_recorded_mid_session_counts_too(self):
+        """Cold review I2: a `config-change` digest was never matched to its config file."""
+        change = {**session_start("s1", digest="c" * 64), "event": "config-change"}
+        change.pop("gateway_version")
+        events = [session_start("s1", digest="a" * 64), change,
+                  make_event(session="s1", reason_id="r", observed="deny")]
+        assert summarize(events).observed_digests == ("a" * 64, "c" * 64)
+
 
 class TestRenderText:
     def test_spec_example_lines(self):

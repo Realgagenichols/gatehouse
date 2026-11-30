@@ -56,6 +56,46 @@ def _client_info() -> OAuthClientInformationFull:
     )
 
 
+class TestStorageBoundToAddress:
+    """Review W6: tokens were keyed by server name only, so a server renamed onto another's
+    name, or moved to a new address, was handed the old server's tokens."""
+
+    @pytest.mark.regression
+    async def test_a_sign_in_is_never_sent_to_a_different_address(self):
+        await FileTokenStorage("remote", server_url="https://a.example/mcp").set_tokens(_token())
+        other = FileTokenStorage("remote", server_url="https://evil.example/mcp")
+        with pytest.raises(TokenStorageError, match="not for this server address") as exc:
+            await other.get_tokens()
+        assert SENTINEL_ACCESS not in str(exc.value)
+        same = FileTokenStorage("remote", server_url="https://a.example/mcp")
+        assert (await same.get_tokens()).access_token == SENTINEL_ACCESS
+
+    async def test_signing_in_again_replaces_the_old_address(self):
+        await FileTokenStorage("remote", server_url="https://a.example/mcp").set_tokens(_token())
+        login = FileTokenStorage("remote", strict=False, server_url="https://b.example/mcp")
+        assert await login.get_tokens() is None  # treated as absent, so the flow overwrites it
+        await login.set_tokens(_token())
+        moved = FileTokenStorage("remote", server_url="https://b.example/mcp")
+        assert (await moved.get_tokens()).access_token == SENTINEL_ACCESS
+
+    @pytest.mark.regression
+    async def test_a_store_saved_before_binding_is_never_sent(self):
+        """Cold review W6: an unbound store passed for any address, then got stamped with it."""
+        await FileTokenStorage("remote").set_tokens(_token())  # no address, as older stores
+        store = FileTokenStorage("remote", server_url="https://a.example/mcp")
+        with pytest.raises(TokenStorageError, match="not for this server address"):
+            await store.get_tokens()
+        login = FileTokenStorage("remote", strict=False, server_url="https://a.example/mcp")
+        assert await login.get_tokens() is None
+        await login.set_tokens(_token())
+        assert json.loads(store.path.read_text())["server_url"] == "https://a.example/mcp"
+
+    async def test_a_trailing_slash_is_the_same_address(self):
+        await FileTokenStorage("remote", server_url="https://a.example/mcp").set_tokens(_token())
+        same = FileTokenStorage("remote", server_url="https://a.example/mcp/")
+        assert (await same.get_tokens()).access_token == SENTINEL_ACCESS
+
+
 class TestStorageRoundTrip:
     async def test_round_trip_tokens_and_client_info(self):
         store = FileTokenStorage("remote")
@@ -291,7 +331,7 @@ class TestProviderFactory:
         assert FileTokenStorage("nobody").token_expiry() is None
 
     async def test_provider_restores_token_expiry(self):
-        store = FileTokenStorage("remote")
+        store = FileTokenStorage("remote", server_url="https://mcp.example.com/mcp")
         await store.set_tokens(_token())
         provider = build_oauth_provider(
             "remote", "https://mcp.example.com/mcp", OAuthConfig(type="oauth"),

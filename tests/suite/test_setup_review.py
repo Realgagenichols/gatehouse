@@ -421,3 +421,21 @@ def test_setup_updates_a_built_in_rule_with_a_known_fix(home):
     assert "fixed version" not in gh(home, "status").stdout
     backups = list((home / ".config" / "gatehouse" / "backups").glob("claude-code-*.yaml"))
     assert backups and _yaml_str(old) in backups[0].read_text()
+
+
+@pytest.mark.regression
+def test_a_server_routed_later_comes_back_with_its_current_values(home):
+    """Cold review W7: servers moved after setup were restored as first seen, and the output
+    never said which values came from the gateway config."""
+    cursor = write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    gh(home, "setup", "--yes", "--skip-scan")
+    data = json.loads(cursor.read_text())
+    data["mcpServers"]["later"] = {"command": "y", "env": {"TOKEN": "old-value-1"}}
+    write_json(cursor, data)
+    gh(home, "setup", "--yes", "--skip-scan")
+    cfg = home / ".config" / "gatehouse" / "cursor.yaml"
+    cfg.write_text(cfg.read_text().replace("old-value-1", "new-value-2"))
+    out = gh(home, "uninstall", "--yes")
+    assert "later (env)" in out.stdout and "new-value-2" not in out.stdout
+    restored = json.loads(cursor.read_text())["mcpServers"]
+    assert restored["later"]["env"] == {"TOKEN": "new-value-2"}

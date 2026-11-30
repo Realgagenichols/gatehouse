@@ -718,7 +718,7 @@ def apply_upkeep(items: list[Upkeep], home: Path, env, binary: str) -> list[str]
 
 def restore_routed_later(home: Path, env, only: str | None) -> list[str]:
     """Uninstall restores what setup moved at first; this puts back servers moved later."""
-    from gatehouse.tollbooth.onboard import write_json_atomic
+    from gatehouse.tollbooth.onboard import _load_existing, with_current_values, write_json_atomic
 
     gdir = config_dir(home, env)
     done = []
@@ -726,7 +726,17 @@ def restore_routed_later(home: Path, env, only: str | None) -> list[str]:
         sidecar = gdir / ROUTED_LATER / f"{client.name}.json"
         if (only and client.name != only) or not sidecar.exists():
             continue
-        entries = json.loads(sidecar.read_text(encoding="utf-8"))
+        loaded = json.loads(sidecar.read_text(encoding="utf-8"))
+        # The sidecar is a file on disk, not trusted structure: skip what is not an entry.
+        entries = {k: v for k, v in loaded.items() if isinstance(v, dict)} if isinstance(
+            loaded, dict) else {}
+        config, _ = _load_existing(gdir / f"{client.name}.yaml", home)
+        updated = []
+        if config is not None:
+            for name, entry in entries.items():
+                entries[name], changed = with_current_values(entry, config.servers.get(name))
+                if changed:
+                    updated.append(f"{name} ({', '.join(changed)})")
 
         def put_back(d: dict, entries=entries) -> dict:
             servers = dict(d.get("mcpServers") or {})
@@ -735,7 +745,9 @@ def restore_routed_later(home: Path, env, only: str | None) -> list[str]:
             return {**d, "mcpServers": servers}
         write_json_atomic(client.path, put_back)
         sidecar.unlink()
-        done.append(f"{client.name}: restored {', '.join(entries)}")
+        note = ("; with current values from the gateway config for " + ", ".join(updated)
+                if updated else "")
+        done.append(f"{client.name}: restored {', '.join(entries)}{note}")
     return done
 
 

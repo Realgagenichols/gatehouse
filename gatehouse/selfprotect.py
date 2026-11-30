@@ -6,9 +6,12 @@ everything else in ``gatehouse hook pre``, in every firewall mode — observe mo
 be a way to disable the suite.
 
 It is deliberately conservative about what it claims: file-tool targets are resolved
-exactly, but a Bash command is only matched on the paths and verbs it names literally. An
-agent that builds a path at runtime gets past it; the firewall and the audit log remain the
-backstop, and the README says so.
+exactly, but a Bash command is only matched on the paths and verbs it SPELLS OUT. Changing
+directory first, globs, wrappers, operations on a parent directory and paths built at run
+time get past it; the firewall and the audit log remain the backstop, and README "Limits" and
+SECURITY.md say so. Parsing shell more deeply was tried and adjudicated against (2026-11-30):
+each round closed bypasses and opened false positives that interrupt ordinary work, and this
+check blocks in observe mode too.
 """
 
 from __future__ import annotations
@@ -31,7 +34,15 @@ READ_TOOLS = {"Read": "file_path", "Grep": "path", "Glob": "path"}
 
 # `gatehouse setup|uninstall|mode|allow` change what protects the session: the human runs them.
 _ADMIN_VERBS = ("setup", "uninstall", "mode", "allow")
-_ADMIN_VERB = re.compile(r"(?:^|[\s;&|(`$])(?:\S*/)?gatehouse\s+(setup|uninstall|mode|allow)\b")
+# Fallback for commands that do not split into shell words. The path prefix may not cross a
+# separator: `\S*/` there made the scan quadratic (cold review: 15 s on 130 K of `(`).
+_ADMIN_VERB = re.compile(
+    r"(?:^|[\s;&|(`$])(?:[^\s;&|(`$]*/)?gatehouse\s+(setup|uninstall|mode|allow)\b")
+# The installed package: removing or replacing it switches every check off at once.
+_PACKAGE = "agent-gatehouse"
+_PACKAGE_VERBS = frozenset({"install", "uninstall", "upgrade", "remove", "reinstall"})
+# Words whose content is itself a script the shell will run.
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "eval"})
 # Settings keys that turn every hook off without touching our entries.
 _DISABLE_HOOKS = re.compile(r"disableAllHooks", re.IGNORECASE)
 # Any Claude Code settings file named in a shell command (user or project, json or local).
@@ -55,6 +66,56 @@ def config_dir(home: Path, env: Mapping[str, str]) -> Path:
     return (Path(base) if os.path.isabs(base) else home / ".config") / "gatehouse"
 
 
+def data_dir(home: Path, env: Mapping[str, str]) -> Path:
+    """`$XDG_DATA_HOME/gatehouse`, else `~/.local/share/gatehouse`: where the gateway keeps
+    OAuth tokens for upstream servers (the same rule `tollbooth.oauth` uses)."""
+    base = env.get("XDG_DATA_HOME") or ""
+    return (Path(base) if os.path.isabs(base) else home / ".local" / "share") / "gatehouse"
+
+
+_POLICY_ENV_VARS = ("GATEHOUSE_DLP_CONFIG", "DLPGUARD_CONFIG")
+
+
+def _expand_user(raw: str, home: Path) -> str:
+    if raw == "~" or raw.startswith("~/"):
+        return str(home) + raw[1:]
+    return os.path.expanduser(raw) if raw.startswith("~") else raw  # `~name/…`
+
+
+def rule_dirs(home: Path, env: Mapping[str, str]) -> tuple[Path, ...]:
+    """What the read guard's policy makes security-relevant outside the config dir: a policy
+    file chosen by environment variable, and its `[rules] extra_dirs`, whose `*.py` files are
+    imported on every classification, so an agent that can write there runs code inside the
+    hook (review DG8). Found the way the read guard finds them; relative `extra_dirs` are
+    ignored by both."""
+    import tomllib
+
+    chosen = next((env[v] for v in _POLICY_ENV_VARS if env.get(v)), None)
+    if chosen:
+        candidates, extra_roots = [Path(_expand_user(chosen, home))], [Path(_expand_user(
+            chosen, home))]
+    else:
+        candidates = [config_dir(home, env) / n for n in ("dlp-policy.toml", "policy.toml")]
+        extra_roots = []
+    for path in candidates:
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            break
+        rules = data.get("rules")
+        extra = rules.get("extra_dirs") if isinstance(rules, dict) else None
+        if isinstance(extra, dict):
+            extra = extra.get("paths")
+        if isinstance(extra, list):
+            for p in extra:
+                if isinstance(p, str) and p and os.path.isabs(_expand_user(p, home)):
+                    extra_roots.append(Path(os.path.normpath(_expand_user(p, home))))
+        break
+    return tuple(extra_roots)
+
+
 def claude_dir(home: Path, env: Mapping[str, str]) -> Path:
     override = env.get("CLAUDE_CONFIG_DIR") or ""
     if override.startswith("~/"):
@@ -71,7 +132,11 @@ def _absolute(raw: str, cwd: Path | None, home: Path) -> Path:
 
 def _resolve(raw: str, cwd: Path | None, home: Path) -> Path:
     # resolve() follows symlinks, so `ln -s ~/.config/gatehouse x; edit x/…` is still caught.
-    return _absolute(raw, cwd, home).resolve(strict=False)
+    path = _absolute(raw, cwd, home)
+    try:
+        return path.resolve(strict=False)
+    except (OSError, ValueError):  # a name too long or with a NUL byte: no link to follow
+        return path
 
 
 def _fold(text: str) -> str:
@@ -81,7 +146,15 @@ def _fold(text: str) -> str:
 def _same_file(a: Path, b: Path) -> bool:
     try:
         return os.path.samefile(a, b)
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a NUL byte in an agent-supplied path
+        return False
+
+
+def _exists(path: Path) -> bool:
+    """`Path.exists()` raises on a too-long name or a NUL byte; such a path names nothing."""
+    try:
+        return path.exists()
+    except (OSError, ValueError):
         return False
 
 
@@ -90,12 +163,17 @@ def _is_within(path: Path, root: Path) -> bool:
     folds case) and by identity: any existing ancestor that IS root on disk counts, which
     catches case variants and hard or symbolic links the string comparison cannot see."""
     root = root.resolve(strict=False)
-    p, r = _fold(str(path)), _fold(str(root))
-    if p == r or p.startswith(r.rstrip(os.sep) + os.sep):
+    if _under(path, root):
         return True
-    if root.exists():
-        return any(_same_file(a, root) for a in (path, *path.parents) if a.exists())
+    if _exists(root):
+        return any(_same_file(a, root) for a in (path, *path.parents) if _exists(a))
     return False
+
+
+def _under(path: Path, root: Path) -> bool:
+    """`path` is `root` or inside it, by name only (case folded where the filesystem folds)."""
+    p, r = _fold(str(path)), _fold(str(root))
+    return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
 
 
 def _is_claude_settings(path: Path) -> bool:
@@ -124,6 +202,8 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
     cwd_raw = event.get("cwd")
     cwd = Path(cwd_raw) if isinstance(cwd_raw, str) and os.path.isabs(cwd_raw) else None
     ours = config_dir(home, env)
+    roots = (ours, data_dir(home, env), *rule_dirs(home, env))
+    installed = install_paths()
     user_settings_dir = claude_dir(home, env)
 
     if tool in WRITE_TOOLS:
@@ -132,9 +212,13 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
             return None
         target = _resolve(raw, cwd, home)
         literal = _absolute(raw, cwd, home)
-        if _is_within(target, ours):
-            return Verdict("deny", f"gatehouse: {tool} of gatehouse's own configuration is not "
-                                   "allowed from the agent; edit it yourself if you mean to.")
+        if any(_is_within(target, root) for root in roots):
+            return Verdict("deny", f"gatehouse: {tool} of gatehouse's own configuration or "
+                                   "stored credentials is not allowed from the agent; edit it "
+                                   "yourself if you mean to.")
+        if any(_is_within(target, p) or _is_within(literal, p) for p in installed):
+            return Verdict("deny", f"gatehouse: {tool} of the installed gatehouse program is not "
+                                   "allowed from the agent; it runs every check.")
         if _is_user_settings(literal, target, user_settings_dir) or _is_claude_settings(target):
             if _is_user_settings(literal, target, user_settings_dir):
                 return _settings_edit_verdict(tool, tool_input, target, ours, home)
@@ -147,23 +231,29 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
             return None
         target = _resolve(raw, cwd, home)
         # Inside the config dir, or a search rooted ABOVE it that would walk into it.
-        if _is_within(target, ours) or (tool != "Read" and _is_within(ours, target)):
-            return Verdict("ask", "gatehouse: the agent wants to read gatehouse's configuration, "
-                                  "which can hold MCP server credentials.")
+        if any(_is_within(target, root) or (tool != "Read" and _is_within(root, target))
+               for root in roots):
+            return Verdict("ask", "gatehouse: the agent wants to read gatehouse's configuration "
+                                  "or stored sign-ins, which hold MCP server credentials.")
         return None
 
     if tool == "Bash":
         command = tool_input.get("command")
         if not isinstance(command, str):
             return None
+        if len(command) > _MAX_COMMAND:
+            # Checking costs ~1 ms per KB; past this the hook's time budget is gone. Padding
+            # a command must not be a way past the check, so the user decides.
+            return Verdict("ask", "gatehouse: this shell command is too large to check "
+                                  f"(over {_MAX_COMMAND // 1024} KB). Allow it? To write a big "
+                                  "file, the agent can use its Write tool instead.")
         texts = _command_texts(command)
         verb = _admin_verb(command)
         if verb:
-            return Verdict("deny", f"gatehouse: `gatehouse {verb}` changes what protects "
-                                   "this session; run it yourself in a terminal.")
-        if _names_path(texts, ours, home):
-            return Verdict("deny", "gatehouse: this command touches gatehouse's own configuration "
-                                   "or audit log; run it yourself if you mean to.")
+            return Verdict("deny", f"gatehouse: `{verb}` changes what protects this session; "
+                                   "run it yourself in a terminal.")
+        # Text-only checks first: they never touch the filesystem, so nothing below can
+        # stop them from running.
         names_settings = any(_SETTINGS_IN_TEXT.search(t) for t in texts) or any(
             _names_path(texts, user_settings_dir / n, home) for n in _SETTINGS_NAMES)
         if any(_DISABLE_HOOKS.search(t) for t in texts) or (
@@ -172,6 +262,50 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
                                    "files from the shell — they carry the hooks that run "
                                    "gatehouse. Make the change yourself, or let the agent edit "
                                    "the file directly so you are asked.")
+        touches = "gatehouse: this command touches gatehouse's own configuration, stored " \
+                  "sign-ins or audit log; run it yourself if you mean to."
+        if any(_names_path(texts, root, home) for root in roots):
+            return Verdict("deny", touches)
+        if not _read_only(command) and any(_names_path(texts, p, home) for p in installed):
+            return Verdict("deny", "gatehouse: this command changes the installed gatehouse "
+                                   "program, which runs every check; run it yourself if you "
+                                   "mean to.")
+        inside = _protected_cwd(cwd, roots, n_core=2)
+        if inside == "core" or (inside == "rules" and not _read_only(command)):
+            return Verdict("ask", "gatehouse: the agent is working inside a directory gatehouse "
+                                  "protects (its configuration, sign-ins or read-guard rule "
+                                  "packs). Allow this command? Keep rule packs outside projects "
+                                  "agents work in.")
+    return None
+
+
+def install_paths() -> tuple[Path, ...]:
+    """The running gatehouse program and the virtualenv it runs from — when this process IS
+    the installed `gatehouse` (the hook), not a test or a library import. Deleting either, or
+    pointing the program at `true`, turns every check off: Claude Code lets a tool call
+    proceed when a hook's command is missing (adjudication 2026-11-30, attacker seat)."""
+    argv0 = sys.argv[0] if sys.argv else ""
+    if os.path.basename(argv0) != "gatehouse":
+        return ()
+    paths = [Path(os.path.abspath(argv0))]
+    if sys.prefix != sys.base_prefix:
+        paths.append(Path(sys.prefix))
+    return tuple(paths)
+
+
+def _protected_cwd(cwd: Path | None, roots: tuple[Path, ...], n_core: int) -> str | None:
+    """"core" if the working directory is inside the config or data dir, "rules" if inside a
+    read-guard rule pack dir, else None. Every relative word would resolve inside it, so a
+    shell command there is a question for the user, not a blanket deny (review W4)."""
+    if cwd is None:
+        return None
+    try:
+        here = cwd.resolve(strict=False)
+    except (OSError, ValueError):
+        return None
+    for i, root in enumerate(roots):
+        if _is_within(here, root):
+            return "core" if i < n_core else "rules"
     return None
 
 
@@ -284,24 +418,41 @@ def _settings_edit_verdict(tool: str, tool_input: Mapping[str, object], target: 
     return Verdict("ask", f"gatehouse: the agent wants to change {shown}{note}.")
 
 
-def _admin_verb(command: str) -> str | None:
-    """`gatehouse setup|uninstall|mode` in command position, however it is quoted.
-
-    Checked on shell WORDS, not on joined text: `"gatehouse" mode` and `gate""house mode` are
-    the command, while `git commit -m 'gatehouse mode docs'` is one quoted word that merely
-    contains the phrase."""
-    match = _ADMIN_VERB.search(command)
-    if match:
-        return match.group(1)
+def _shell_words(command: str) -> list[str] | None:
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        words = list(lexer)
+        return list(lexer)
     except ValueError:
         return None
+
+
+def _admin_verb(command: str, depth: int = 0) -> str | None:
+    """`gatehouse setup|uninstall|mode|allow` in command position, however it is quoted, or a
+    package manager changing the installed `agent-gatehouse` — as the phrase to show.
+
+    Checked on shell WORDS, not on joined text: `"gatehouse" mode` and `gate""house mode` are
+    the command, while `git commit -m 'docs: gatehouse mode'` is one quoted word that merely
+    contains the phrase (the raw-text regex denied that; operator seat, 2026-11-30). A quoted
+    word handed to a shell (`bash -c '…'`, `eval '…'`) or holding a substitution (`"$(…)"`) is
+    a script of its own and is read again."""
+    words = _shell_words(command)
+    if words is None:
+        match = _ADMIN_VERB.search(command)
+        return f"gatehouse {match.group(1)}" if match else None
     for word, following in zip(words, words[1:], strict=False):
         if os.path.basename(word.lstrip("$(`")) == "gatehouse" and following in _ADMIN_VERBS:
-            return following
+            return f"gatehouse {following}"
+    if _PACKAGE in words and not _PACKAGE_VERBS.isdisjoint(words):
+        return f"{next(w for w in words if w in _PACKAGE_VERBS)} {_PACKAGE}"
+    if depth < 3:
+        for i, word in enumerate(words):
+            script = " " in word and (
+                "$(" in word or "`" in word
+                or any(os.path.basename(w) in _SHELLS or w.startswith("-c")
+                       for w in words[max(0, i - 2):i]))
+            if script and (verb := _admin_verb(word, depth + 1)):
+                return verb
     return None
 
 
@@ -309,13 +460,23 @@ _READ_ONLY = {"cat", "less", "more", "head", "tail", "grep", "egrep", "rg", "jq"
               "file", "stat", "ls", "diff", "cmp", "md5", "shasum", "sha256sum"}
 
 
+_GIT_READ = frozenset({"diff", "log", "show", "status", "blame"})
+
+
 def _read_only(command: str) -> bool:
-    """Every part of the command is a plain read: no redirection, no writing tool."""
-    if re.search(r">|\btee\b|-i\b|--in-place|\$\(|`", command):
+    """Every part of the command is a plain read: no redirection, no writing tool. `-i` means
+    "in place" only to the editors that take it (`grep -i` is a read); `git diff/log/show/
+    status/blame` read (operator seat, 2026-11-30)."""
+    if re.search(r">|\btee\b|--in-place|--output|\$\(|`", command):
         return False
     for part in re.split(r"&&|\|\||[;|&\n]", command):
         words = part.split()
-        if words and os.path.basename(words[0]) not in _READ_ONLY:
+        if not words:
+            continue
+        name = os.path.basename(words[0])
+        if name == "git" and len(words) > 1 and words[1] in _GIT_READ:
+            continue
+        if name not in _READ_ONLY:
             return False
     return True
 
@@ -340,9 +501,16 @@ def _names_path(texts: list[str], target: Path, home: Path) -> bool:
     if rel is not None:
         spellings |= {f"~/{rel}", f"$HOME/{rel}", f"${{HOME}}/{rel}"}
     if target.name == "gatehouse":
-        spellings |= {"$XDG_CONFIG_HOME/gatehouse", "${XDG_CONFIG_HOME}/gatehouse"}
+        spellings |= {f"{var}/gatehouse" for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME")
+                      for var in (f"${name}", f"${{{name}}}")}
     folded = {_fold(sp) for sp in spellings}
-    return any(sp in t for sp in folded for t in texts)
+    # The spelling must end where the path does: `gatehouse-old` is another directory. Glob
+    # and brace characters still count as an ending (`gatehouse*` names it).
+    return any(re.search(re.escape(sp) + r"(?![^/\s'\";&|)`*?\[{])", t)
+               for sp in folded for t in texts)
+
+
+_MAX_COMMAND = 128 * 1024  # bytes of shell command checked within the hook budget (N2)
 
 
 def _show(path: Path, home: Path) -> str:

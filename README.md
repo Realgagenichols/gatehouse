@@ -98,22 +98,42 @@ directory is private (0700) and the agent is not allowed to read it without aski
 
 ## Limits — read these
 
+- **Field-tested in observe mode, with Claude Code.** gatehouse has run on a working machine in
+  `observe` mode. `enforce` mode, the gateway for Claude Desktop and Cursor, and Linux are covered
+  by the test suite but not yet by sustained real use. Start in `observe`, read `gatehouse report`,
+  then switch.
 - **Vet "pass" means no known pattern matched**, not that a server is safe. A paraphrased
   instruction gets past pattern matching; the firewall and audit log are the next line.
 - **The vet sandbox is strong on macOS only** (`sandbox-exec`). On Linux a server under scan
   gets a scrubbed environment, a fake home and time limits, but no filesystem or network
   confinement — and a warning saying so.
-- **Self-protection is exact for file tools, best-effort for shell commands.** A command that
-  builds the path to gatehouse's config at run time gets past it. The audit log still records
-  the call. It also does not guard the installed `gatehouse` program itself (its virtualenv);
-  install it with `uv tool install`, outside any project the agent works in.
+- **Self-protection is exact for file tools; for shell commands it only catches paths
+  spelled out in full.** `rm -rf ~/.config/gatehouse`, `sed -i … ~/.config/gatehouse/…`,
+  `gatehouse mode …` and `uv tool uninstall agent-gatehouse` are blocked, including inside
+  `bash -c '…'`. Changing directory first (`cd ~/.config && …`), globs (`~/.config/gate*`),
+  wrappers (`env`, `sudo`), commands aimed at a parent directory (`rm -rf ~/.config`), pipes
+  into `xargs` and paths built at run time all get past it; the audit log records the call.
+  Following the shell further was tried and set aside: every step closed some bypasses and
+  blocked ordinary work, and self-protection blocks in observe mode too. A command over
+  128 KB is asked about.
+- **If the `gatehouse` program disappears, every check stops.** Claude Code lets a tool call
+  through when a hook's command is missing. Self-protection blocks the agent from deleting or
+  replacing it by name, but not by the routes above; `gatehouse status` reports it. Install it
+  with `uv tool install`, outside any project the agent works in.
 - **The read guard checks `Read` and `Grep` of a single file before they run.** A `Grep` over a
   whole directory, or `cat` in a shell, is not pre-checked — there the firewall's redaction of
-  the result (SSNs, card numbers, keys) is the backstop. UTF-16 files and text past the first
-  million characters are not classified.
+  the result (SSNs, card numbers, keys) is the backstop. Text past the first million characters
+  is not classified, and a file that takes longer than 5 seconds to classify is let through
+  unchecked. PDF, Word and Excel files are only looked inside with the `full` extra
+  (`uv tool install 'agent-gatehouse[full]'`).
+- **Secret detection matches values as they are written.** A secret that is base64-encoded,
+  or split across arguments or calls, is not recognised. Invisible characters inside a value
+  are ignored, so they do not hide it.
 - **A damaged audit log is never reported as intact**, but when the chain is recovered after
   corrupted lines, `audit verify` cannot tell how many events those lines replaced. Deleting
-  events from the end of a log is only detectable against a head you recorded elsewhere.
+  events from the end of a log is only detectable against a head you recorded elsewhere. With
+  `GATEHOUSE_AUDIT_KEY` set, every event is also signed, so none can be rewritten without the
+  key (a keyed log from before 0.5.0 signed events will not verify; archive it). The log is never rotated: move it aside when it gets large, and a new one starts.
 - **Where Claude Code cannot ask you, gatehouse blocks instead.** In `auto`, `dontAsk` and
   `bypassPermissions` modes Claude Code approves a hook's question without showing it to you, and
   non-interactive `claude -p` runs deny it; so a read the read guard would ask about is blocked,
@@ -140,7 +160,9 @@ uv run ruff check .
 3.13) on your machine; `--quick` is the fast inner loop, `--linux` adds a Linux run in Docker. CI
 on GitHub is manual-only for now (Actions tab → Run workflow).
 
-On macOS, keep the virtualenv outside an iCloud-synced folder (see `tasks/lessons.md` L1).
+On macOS, keep the virtualenv outside an iCloud-synced folder (iCloud re-hides the `.pth` files an editable install depends on).
 
 gatehouse merges four earlier projects — frisk, tollbooth, claude-dlp-guard and poison-garden —
 into one install. MIT licensed.
+
+Found a way past gatehouse? Please report it privately; see [SECURITY.md](SECURITY.md).

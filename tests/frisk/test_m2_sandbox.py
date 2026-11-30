@@ -25,6 +25,10 @@ CLIENT_CONFIGS = [
     "Library/Application Support/Code/User/settings.json",
     ".vscode/argv.json",
     ".zed/settings.json",
+    # Readiness review (2026-11-29): V5's aider files, and gatehouse's own OAuth sign-ins.
+    ".aider.conf.yml",
+    ".aider.chat.history.md",
+    ".local/share/gatehouse/oauth/notion.json",
 ]
 # Code, not credentials: servers a client installed for itself run FROM these directories,
 # so denying them would break the scan of exactly the servers most worth scanning.
@@ -111,3 +115,14 @@ def test_no_sandbox_scan_prints_the_warning_on_stderr():
 
     default = run_frisk(*scan_args("benign", "--no-lock"))
     assert "--no-sandbox" not in default.stderr
+
+
+def test_a_moved_xdg_data_home_is_denied_too(tmp_path, monkeypatch):
+    """Cold review I3: the denial hardcoded ~/.local/share/gatehouse."""
+    from gatehouse.frisk.sandbox.prepare import build_profile
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/ignored")
+    profile = build_profile(tmp_path / "fake", tmp_path / "real")
+    assert f'(deny file-read* (subpath "{tmp_path}/data/gatehouse"))' in profile
+    assert "relative/ignored" not in profile

@@ -209,7 +209,8 @@ def summarize(events: list[object]) -> Summary:
         {
             e["config_digest"]
             for e in events
-            if e.get("event") == "session-start"
+            # A config that changed mid-session is recorded where it changed (suite R60).
+            if e.get("event") in ("session-start", "config-change")
             and _str(e, "session") in observed_sessions
             and isinstance(e.get("config_digest"), str)
         }

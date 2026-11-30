@@ -450,7 +450,39 @@ def redaction_marker(pattern_id: str) -> str:
     return f"[{REDACTED_MARKER}:{pattern_id}]"
 
 
+# Characters that render as nothing: every Unicode format character (category Cf: zero-width
+# space and joiners, bidi controls, tag characters used for "ASCII smuggling"), variation
+# selectors, and the fillers that display blank. One inside a key splits it for the regexes
+# while the key still works once cleaned (review B2, cold review W8). Generated from the
+# Unicode 15 database; tests/tollbooth/test_dlp_keys.py checks it still covers every Cf.
+_INVISIBLE = re.compile(
+    "[\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u115f-\u1160"
+    "\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f"
+    "\ufeff\uffa0\ufff9-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f"
+    "\U000e0100-\U000e01ef]"
+)
+
+
 def scan(text: str, patterns: list[Pattern] | None = None) -> list[Detection]:
+    """Scan `text` as if invisible characters were not there; spans index `text` as given
+    and cover any invisible characters inside the value, so redaction removes them too."""
+    if _INVISIBLE.search(text) is None:
+        return _scan(text, patterns)
+    # One pass over the invisible runs (not a regex call per character): the kept index list
+    # maps each character of the cleaned text back to its place in `text`.
+    keep: list[int] = []
+    last = 0
+    for run in _INVISIBLE.finditer(text):
+        keep.extend(range(last, run.start()))
+        last = run.end()
+    keep.extend(range(last, len(text)))
+    found = _scan(_INVISIBLE.sub("", text), patterns)
+    return [Detection(d.pattern_id, keep[d.start], keep[d.end - 1] + 1)
+            for d in found if d.end > d.start]
+
+
+def _scan(text: str, patterns: list[Pattern] | None = None) -> list[Detection]:
     """Scan `text`, returning non-overlapping detections ordered by position (R6).
 
     Overlap suppression: a more-specific match claims its span; overlapping

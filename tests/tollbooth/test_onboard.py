@@ -736,6 +736,37 @@ class TestEngineReviewFixes:
         assert read_json(path) == second_original  # the OLDER backup lacks "new"
 
 
+class TestUninstallKeepsCurrentValues:
+    """Review W3: uninstall restored the setup-time entry, so a token rotated in the gateway
+    config afterwards was silently swapped back for the stale one."""
+
+    ROTATED = "ghp_rotatedrotatedrotatedrotated111111"
+
+    @pytest.mark.regression
+    def test_a_token_rotated_in_the_gateway_config_survives_uninstall(self, sandbox):
+        home, env, platform = sandbox
+        path = home / ".cursor" / "mcp.json"
+        cfg = home / ".config" / "gatehouse" / "cursor.yaml"
+        init(home, env, platform, only="cursor")
+        old = CURSOR_SERVERS["github"]["env"]["GITHUB_TOKEN"]
+        cfg.write_text(cfg.read_text(encoding="utf-8").replace(old, self.ROTATED),
+                       encoding="utf-8")
+        plan = build_uninstall_plan(home, env, platform, only="cursor")
+        [cp] = plan.clients
+        assert "github (env)" in cp.reason and self.ROTATED not in cp.reason
+        apply_uninstall(plan)
+        servers = read_json(path)["mcpServers"]
+        assert servers["github"]["env"]["GITHUB_TOKEN"] == self.ROTATED
+        assert servers["github"]["args"] == CURSOR_SERVERS["github"]["args"]
+        assert servers["linear"] == CURSOR_SERVERS["linear"]  # unchanged: as backed up
+
+    def test_an_unchanged_config_restores_the_backup_as_is(self, sandbox):
+        home, env, platform = sandbox
+        init(home, env, platform, only="cursor")
+        [cp] = build_uninstall_plan(home, env, platform, only="cursor").clients
+        assert "current values" not in cp.reason
+
+
 class TestOpusO2Fixes:
     """Opus O2 review: W1-W7, the surviving-mutation test gaps, cheap INFOs."""
 

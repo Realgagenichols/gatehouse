@@ -436,6 +436,61 @@ class TestVerifyChain:
         with pytest.raises(AuditError):
             verify_chain(log_path, key=b"k3y")
 
+    @pytest.mark.regression
+    @pytest.mark.parametrize("strip_mac", [False, True])
+    def test_the_newest_event_cannot_be_rewritten_under_a_key(self, tmp_path, strip_mac):
+        """Review W4: the chain authenticates a line only through the NEXT line's `prev`, so
+        the last event could be rewritten — with or without its signature — and still verify."""
+        import re
+
+        from gatehouse.tollbooth.audit import AuditError, verify_chain
+
+        log_path = tmp_path / "audit.jsonl"
+        lines = write_log(log_path, 3, key=b"k3y")
+        assert verify_chain(log_path, key=b"k3y").events == 3
+        last = lines[-1].replace('"tool": "t2"', '"tool": "forged"')
+        assert last != lines[-1]
+        if strip_mac:
+            last = re.sub(r',"mac":"[0-9a-f]{64}"\}$', "}", last)
+        log_path.write_text("\n".join([*lines[:-1], last]) + "\n", encoding="utf-8")
+        with pytest.raises(AuditError, match="changed after it was written"):
+            verify_chain(log_path, key=b"k3y")
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize("n", [1, 3])
+    def test_an_unsigned_line_fails_under_a_key(self, tmp_path, n):
+        """Cold review W5: unsigned lines were accepted until a signed one appeared, so a
+        one-event log, or the first event after upgrading, could be rewritten unsigned."""
+        import hmac as hmac_mod
+
+        from gatehouse.tollbooth.audit import AuditError, verify_chain
+
+        log_path = tmp_path / "audit.jsonl"
+        events_list = [json.loads(ln) for ln in write_log(log_path, n, key=b"k3y")]
+        prev, old = "genesis", []
+        for event in events_list:
+            event.pop("mac")
+            event["prev"] = prev
+            line = json.dumps(event, ensure_ascii=False)
+            old.append(line)
+            prev = hmac_mod.new(b"k3y", line.encode(), hashlib.sha256).hexdigest()
+        log_path.write_text("\n".join(old) + "\n", encoding="utf-8")
+        with pytest.raises(AuditError, match="not signed with this key"):
+            verify_chain(log_path, key=b"k3y")
+
+    def test_an_uppercased_signature_does_not_verify(self, tmp_path):
+        import re
+
+        from gatehouse.tollbooth.audit import AuditError, verify_chain
+
+        log_path = tmp_path / "audit.jsonl"
+        lines = write_log(log_path, 2, key=b"k3y")
+        lines[-1] = re.sub(r'"mac":"([0-9a-f]{64})"', lambda m: f'"mac":"{m.group(1).upper()}"',
+                           lines[-1])
+        log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with pytest.raises(AuditError):
+            verify_chain(log_path, key=b"k3y")
+
     def test_malformed_line_fails_loudly_without_echo(self, tmp_path):
         from gatehouse.tollbooth.audit import AuditError, verify_chain
 
@@ -925,7 +980,7 @@ class TestObservedEvents:
         assert versions == [2, 3]
         assert "allow (dlp:pan)" in replay_session(log_path, "sess")
 
-    # lessons.md: enum-like strings raise at the chokepoint, never write junk
+    # enum-like strings raise at the chokepoint, never write junk
     def test_unknown_observed_value_raises(self):
         with pytest.raises(ValueError, match="observed"):
             self._observed(AuditLogger(io.StringIO()), observed="withold")

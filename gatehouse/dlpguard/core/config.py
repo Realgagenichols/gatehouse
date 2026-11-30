@@ -104,6 +104,22 @@ def default_policy_path() -> Path:
     return next((p for p in candidates if p.exists()), candidates[0])
 
 
+def _absolute_rule_dirs(paths: list) -> list[Path]:
+    """`extra_dirs` entries that name one fixed directory. A relative path would be read
+    against whatever project the agent is working in, where the agent can write: its modules
+    would run inside the hook. Self-protection guards exactly these directories."""
+    dirs = []
+    for p in paths:
+        if not isinstance(p, str) or not p:
+            continue
+        path = Path(p).expanduser()
+        if path.is_absolute():
+            dirs.append(path)
+        else:
+            logger.warning("Ignoring relative extra_dirs entry %r: use an absolute or ~ path", p)
+    return dirs
+
+
 def _default_policy() -> Policy:
     """Return a fresh :class:`Policy` with all default values."""
     return Policy()
@@ -205,17 +221,10 @@ def _build_policy_from_dict(data: dict) -> Policy:
         if isinstance(enabled, list):
             policy.enabled_packs = {str(x) for x in enabled if isinstance(x, str)}
         extra = rules.get("extra_dirs")
-        if isinstance(extra, dict):
-            paths = extra.get("paths", [])
-            if isinstance(paths, list):
-                policy.extra_rule_dirs = [
-                    Path(p).expanduser() for p in paths if isinstance(p, str)
-                ]
-        elif isinstance(extra, list):
-            # Allow `extra_dirs = ["/path"]` shorthand too.
-            policy.extra_rule_dirs = [
-                Path(p).expanduser() for p in extra if isinstance(p, str)
-            ]
+        if isinstance(extra, dict):  # `[rules.extra_dirs] paths = [...]`, or the shorthand
+            extra = extra.get("paths", [])
+        if isinstance(extra, list):
+            policy.extra_rule_dirs = _absolute_rule_dirs(extra)
 
     # [engine] table — default tier override.
     engine_cfg = data.get("engine", {})

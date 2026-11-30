@@ -173,6 +173,25 @@ class TestSessionStart:
         run("post", config, post_payload("Read", {}, "clean", session="cc-1"))
         assert len(self._starts(log)) == 1
 
+    @pytest.mark.regression
+    def test_a_config_change_mid_session_is_recorded_once(self, hook_config):
+        """Review B1: the digest was logged once per session, so a policy swapped mid-session
+        left the trail describing a policy no longer in force."""
+        from gatehouse.tollbooth.audit import verify_chain
+
+        config, log = hook_config
+        run("pre", config, pre_payload("Bash", {"command": "ls"}, session="cc-1"))
+        [start] = self._starts(log)
+        text = config.read_text(encoding="utf-8")
+        config.write_text(text.replace("default: allow", "default: deny"), encoding="utf-8")
+        run("pre", config, pre_payload("Bash", {"command": "ls"}, session="cc-1"))
+        run("pre", config, pre_payload("Bash", {"command": "pwd"}, session="cc-1"))
+        changes = [e for e in self._events(log) if e.get("event") == "config-change"]
+        assert len(changes) == 1
+        assert changes[0]["config_digest"] != start["config_digest"]
+        assert len(self._starts(log)) == 1
+        verify_chain(log)
+
     def test_distinct_sessions_each_open(self, hook_config):
         config, log = hook_config
         run("pre", config, pre_payload("Bash", {"command": "ls"}, session="cc-1"))
@@ -422,3 +441,19 @@ class TestObserveMode:
             "tool_response": "allowed-output-sentinel",
         })
         assert "allowed-output-sentinel" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.regression
+def test_hook_commands_survive_spaces_in_paths(tmp_path):
+    """Review DG9: an unquoted plugin path with a space in it blocked every Read."""
+    import shlex
+
+    from gatehouse.tollbooth.hook import hook_entries, parse_hook_command
+
+    binary = "/Users/a b/.local/bin/gatehouse"
+    config = tmp_path / "my config" / "claude-code.yaml"
+    for kind, groups in hook_entries(binary, config).items():
+        command = groups[0]["hooks"][0]["command"]
+        words = shlex.split(command)
+        assert words[0] == binary and words[-1] == str(config), kind
+        assert parse_hook_command(command) is not None

@@ -153,7 +153,7 @@ class TestRunMode:
         refresh_token = "rt-seeded-refresh"
         fake_oauth_server.state.issued_refresh_tokens.add(refresh_token)
 
-        store = FileTokenStorage("remote")
+        store = FileTokenStorage("remote", server_url=fake_oauth_server.url)
         await store.set_client_info(
             OAuthClientInformationFull(
                 client_id="seeded-client",
@@ -234,7 +234,7 @@ class TestSecretHygiene:
 
         sentinel = "rt-SENTINEL-DO-NOT-LOG"
         fake_oauth_server.state.issued_refresh_tokens.add(sentinel)
-        store = FileTokenStorage("remote")
+        store = FileTokenStorage("remote", server_url=fake_oauth_server.url)
         await store.set_client_info(
             OAuthClientInformationFull(
                 client_id="c", redirect_uris=["http://127.0.0.1:8765/callback"]
