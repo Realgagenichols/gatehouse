@@ -102,7 +102,8 @@ class TestMentionsDoNotAsk:
         assert verdict.summary == "nothing recognised; your policy treats such files as restricted"
         assert evaluate_read(str(mention)).restricted_by_values is False
 
-    @pytest.mark.parametrize("name", ["README.md", "SPEC.md"])
+    @pytest.mark.parametrize("name", ["README.md", "docs/components/dlpguard.md",
+                                      "docs/components/tollbooth.md"])
     def test_this_repos_own_docs_do_not_ask(self, name):
         verdict = evaluate_read(str(REPO_ROOT / name))
         assert verdict.tier == "restricted", "control: these docs do mention sensitive data"

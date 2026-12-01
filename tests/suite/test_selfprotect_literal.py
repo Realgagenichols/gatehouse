@@ -135,7 +135,9 @@ def test_large_commands_are_checked_quickly(home, command):  # noqa: F811
     """Final cold pass: the raw admin-verb regex was quadratic (15 s on 130 K of `(`)."""
     start = time.perf_counter()
     decide(ev("Bash", cwd=home / "proj", command=command), home)
-    assert time.perf_counter() - start < 1.0
+    # The quadratic regex took ~15 s here; linear is ~0.3 s locally and ~1.2 s on GitHub's
+    # macOS runners (which failed a 1 s bound on the first public CI run).
+    assert time.perf_counter() - start < 5.0
 
 
 @pytest.mark.regression

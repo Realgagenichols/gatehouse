@@ -235,3 +235,21 @@ class TestKeywordsMatchWholeTerms:
         hit = engine.classify_file(tmp_file("id,dob\n1,2\n", suffix=".csv"))
         assert "STRUCT_CSV_PII_HEADERS" not in restricted_rules(miss)
         assert "STRUCT_CSV_PII_HEADERS" in restricted_rules(hit)
+
+
+@pytest.mark.regression
+def test_a_doc_table_naming_the_patterns_does_not_ask(tmp_path):
+    """gatehouse's own docs/components/tollbooth.md (2026-11-30): a markdown table listing
+    `password:`/`pwd=` and `postgres://user:pass@...` was read as a password and a
+    connection string."""
+    from gatehouse.dlpguard import evaluate_read
+
+    doc = tmp_path / "patterns.md"
+    doc.write_text(
+        "| `connection-string` | DB URLs with credentials (`postgres://user:pass@...`) |\n"
+        "| `password-assignment` | `password:`/`passwd:`/`pwd=` assignments |\n")
+    assert not evaluate_read(doc).restricted_by_values
+    real = tmp_path / "real.md"
+    real.write_text("db: postgres://app:Xq9!vR2mzL@db.prod.acme.io:5432/app\n"
+                    "password: Xq9!vR2mzLp\n")
+    assert evaluate_read(real).restricted_by_values

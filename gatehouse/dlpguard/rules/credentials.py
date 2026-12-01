@@ -32,6 +32,11 @@ def _literal_secret(match: re.Match[str], is_code: bool) -> bool:
     if is_code and not (match.group("q") and match.group("c") == match.group("q")):
         return False
     value = match.group("v")
+    # A backtick INSIDE the value is markdown code-span syntax: `password:`/`pwd=` in a doc
+    # table names the key, it does not assign one (gatehouse's own docs, 2026-11-30). The
+    # closing backtick of `password=S3cr3t` is just the span ending.
+    if "`" in value.rstrip("`"):
+        return False
     return not (is_placeholder(value, key=match.group("k"))
                 or is_placeholder(value, key=_full_key(match)))
 
@@ -60,6 +65,8 @@ def _key_material_follows(match: re.Match[str], is_code: bool) -> bool:
 def _remote_with_credentials(match: re.Match[str], is_code: bool) -> bool:
     """A connection URL is a secret when it carries a real password to a real host."""
     host = match.group("host").lower().strip("[]")
+    if not any(c.isalnum() for c in host):
+        return False  # `user:pass@...` in documentation: no host, so no one's database
     if host in _LOOPBACK_HOSTS or host.endswith(".localhost") or _LOOPBACK_V4.fullmatch(host):
         return False
     return not is_placeholder(match.group("v"))

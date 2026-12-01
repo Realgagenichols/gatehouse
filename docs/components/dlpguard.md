@@ -314,11 +314,9 @@ This tool is **intentionally rule-based** — regex, keywords, metadata, and str
 
 ```bash
 uv sync
-uv run pytest -v          # full scenario suite (each test maps to a SPEC.md scenario)
+uv run pytest -v          # full scenario suite
 uv run ruff check .       # lint
 ```
-
-The single source of truth is [SPEC.md](SPEC.md) — RFC 2119 requirements (`R1`, `R2`, …) with Given/When/Then scenarios that map directly to tests.
 
 <br>
 
