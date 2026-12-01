@@ -158,7 +158,7 @@ uv run ruff check .
 
 `scripts/ci-local.sh` runs everything CI runs (suite, bench and corpus checks on Python 3.12 and
 3.13) on your machine; `--quick` is the fast inner loop, `--linux` adds a Linux run in Docker. CI
-on GitHub is manual-only for now (Actions tab → Run workflow).
+runs the same checks on GitHub for every push to `main` and every pull request.
 
 On macOS, keep the virtualenv outside an iCloud-synced folder (iCloud re-hides the `.pth` files an editable install depends on).
 
