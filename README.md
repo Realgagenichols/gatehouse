@@ -82,7 +82,7 @@ have approved them in Claude Code, so running gatehouse inside a cloned repo sta
 | `gatehouse gateway run\|validate\|import\|auth\|emit-config` | run or hand-configure the MCP gateway |
 
 `gatehouse <command> --help` has every option. Deeper documentation for each component —
-detectors, policy language, DLP patterns, rule packs — is in [`docs/components/`](docs/components/).
+detectors, policy language, DLP patterns, rule packs — is in [`docs/components/`](https://github.com/Realgagenichols/gatehouse/tree/main/docs/components/).
 
 To vet a remote MCP server that needs a token, set `GATEHOUSE_AUTH_TOKEN` and run
 `gatehouse scan <url>`.
@@ -91,7 +91,7 @@ To vet a remote MCP server that needs a token, set `GATEHOUSE_AUTH_TOKEN` and ru
 
 `~/.config/gatehouse/` holds the firewall config per client (`claude-code.yaml`,
 `claude-desktop.yaml`, `cursor.yaml`), the read-guard policy (`dlp-policy.toml`, optional — see
-[`examples/dlp-policy.toml.example`](examples/dlp-policy.toml.example)), the audit log, vet
+[`examples/dlp-policy.toml.example`](https://github.com/Realgagenichols/gatehouse/blob/main/examples/dlp-policy.toml.example)), the audit log, vet
 results and locks (`vet/`), and backups of every file setup changed (`backups/`). The firewall
 configs hold your MCP servers' own environment (tokens included) once setup routes them, so the
 directory is private (0700) and the agent is not allowed to read it without asking.
@@ -165,4 +165,4 @@ On macOS, keep the virtualenv outside an iCloud-synced folder (iCloud re-hides t
 gatehouse merges four earlier projects — frisk, tollbooth, claude-dlp-guard and poison-garden —
 into one install. MIT licensed.
 
-Found a way past gatehouse? Please report it privately; see [SECURITY.md](SECURITY.md).
+Found a way past gatehouse? Please report it privately; see [SECURITY.md](https://github.com/Realgagenichols/gatehouse/blob/main/SECURITY.md).
