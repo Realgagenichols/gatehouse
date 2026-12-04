@@ -439,3 +439,30 @@ def test_a_server_routed_later_comes_back_with_its_current_values(home):
     assert "later (env)" in out.stdout and "new-value-2" not in out.stdout
     restored = json.loads(cursor.read_text())["mcpServers"]
     assert restored["later"]["env"] == {"TOKEN": "new-value-2"}
+
+
+@pytest.mark.regression
+def test_setup_says_restart_only_where_it_is_needed(home):
+    """Live trial: setup told the owner to restart Claude Code, which reloads hooks and config
+    on its next tool call; only an MCP gateway client reads its config at startup."""
+    first = gh(home, "setup", "--yes", "--skip-scan").stdout
+    assert "Nothing needs restarting" in first and "Restart Claude Code" not in first
+    assert "Active now:" in first and "it blocks and says how to allow the file" in first
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    cursor = gh(home, "setup", "--yes", "--skip-scan").stdout
+    assert "Restart Cursor so the change takes effect" in cursor
+
+
+@pytest.mark.regression
+def test_a_rule_only_update_does_not_repeat_the_first_time_walkthrough(home):
+    """Live trial: a one-rule update printed the whole first-setup summary again."""
+    from gatehouse.tollbooth.starter import _CURRENT, SUPERSEDED, _yaml_str
+
+    gh(home, "setup", "--yes", "--skip-scan")
+    cfg = home / ".config" / "gatehouse" / "claude-code.yaml"
+    [old] = SUPERSEDED["force-push"]
+    cfg.write_text(cfg.read_text().replace(_yaml_str(_CURRENT["force-push"]), _yaml_str(old)))
+    out = gh(home, "setup", "--yes", "--skip-scan").stdout
+    assert "updated built-in rule(s) force-push" in out
+    assert "Nothing needs restarting" in out
+    assert "Active now:" not in out and "Next: use your agent" not in out

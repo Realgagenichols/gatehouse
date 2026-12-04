@@ -333,7 +333,8 @@ class TestNames:
 
 # --- R57: classify says what gatehouse does ---------------------------------------
 
-ASKS = "The read guard asks you before an agent reads this file."
+ASKS = ("The read guard asks you before an agent reads this file"
+        " (where Claude Code can't ask, it blocks).")
 MENTION_ONLY = "Mentions sensitive data but contains none — the read guard does not ask."
 NOTHING = "No sensitive data found."
 OLD_VOICE = (
@@ -430,7 +431,8 @@ class TestClassifyVoice:
             capsys, "--no-color", *(str(files / n) for n in ("customers.csv", "design.md",
                                                              "notes.txt")),
         )
-        assert out.rstrip().endswith("3 files: the read guard asks before 1, not before 2.")
+        assert out.rstrip().endswith(
+            "3 files: the read guard steps in for 1; 2 pass without a question.")
 
     def test_custom_handling_notes_from_the_policy_still_print(self, files, capsys, isolated_home):
         cfg = isolated_home / ".config" / "gatehouse" / "dlp-policy.toml"

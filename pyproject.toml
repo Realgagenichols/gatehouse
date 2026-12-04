@@ -2,7 +2,7 @@
 name = "agent-gatehouse"
 # Starts above every merged component (frisk 0.2.0, tollbooth 0.4.0, dlp-guard 0.1.0): reports
 # and audit records stamp this version, and it must not appear to go backwards.
-version = "0.5.0"
+version = "0.5.1.dev0"
 description = "One-install security suite for AI agents: vet MCP servers, firewall tool traffic, guard sensitive reads, audit everything."
 readme = "README.md"
 requires-python = ">=3.12"

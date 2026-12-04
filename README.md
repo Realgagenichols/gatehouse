@@ -107,8 +107,9 @@ directory is private (0700) and the agent is not allowed to read it without aski
 - **The vet sandbox is strong on macOS only** (`sandbox-exec`). On Linux a server under scan
   gets a scrubbed environment, a fake home and time limits, but no filesystem or network
   confinement — and a warning saying so.
-- **Self-protection is exact for file tools; for shell commands it only catches paths
-  spelled out in full.** `rm -rf ~/.config/gatehouse`, `sed -i … ~/.config/gatehouse/…`,
+- **Self-protection is exact for Claude Code's file tools and checks the path arguments of
+  MCP tools (a filesystem server, say); for shell commands, an MCP shell tool's included, it
+  only catches paths spelled out in full.** `rm -rf ~/.config/gatehouse`, `sed -i … ~/.config/gatehouse/…`,
   `gatehouse mode …` and `uv tool uninstall agent-gatehouse` are blocked, including inside
   `bash -c '…'`. Changing directory first (`cd ~/.config && …`), globs (`~/.config/gate*`),
   wrappers (`env`, `sudo`), commands aimed at a parent directory (`rm -rf ~/.config`), pipes

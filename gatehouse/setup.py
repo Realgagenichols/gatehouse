@@ -426,10 +426,22 @@ def _consent(args: argparse.Namespace, question: str) -> bool | None:
     return agreed
 
 
-def _summary(home: Path, env, applied: list[str]) -> str:
-    """What is true right after setup — per client, its real mode (R50)."""
-    lines = ["", "Done. Restart " + ", ".join(CLIENT_NAMES.get(c, c) for c in applied)
-             + " so the change takes effect.", ""]
+def _summary(home: Path, env, first: list[str], updated: list[str]) -> str:
+    """What is true right after setup — per client, its real mode (R50).
+
+    Only an MCP gateway client (Claude Desktop, Cursor) needs a restart: it reads its config
+    when it starts. Claude Code reloads its hooks, and gatehouse its config, on the next tool
+    call (docs/design/claude-code-hooks-facts.md). The walk-through below is for a FIRST setup;
+    an update only says what changed and whether anything needs restarting."""
+    kinds = {w.client: w.kind for w in wiring(home, env) if w.wired}
+    restart = [CLIENT_NAMES.get(c, c) for c in dict.fromkeys(first + updated)
+               if kinds.get(c) == "gateway"]
+    done = (f"Done. Restart {', '.join(restart)} so the change takes effect." if restart
+            else "Done. Nothing needs restarting: Claude Code picks this up on its next "
+                 "tool call.")
+    if not first:
+        return "\n".join(["", done, "`gatehouse status` shows where things stand."])
+    lines = ["", done, ""]
     modes = {}
     for w in wiring(home, env):
         if w.wired and w.config:
@@ -441,7 +453,9 @@ def _summary(home: Path, env, applied: list[str]) -> str:
     lines.append("")
     if "claude-code" in modes:
         lines.append("Active now: the read guard asks before an agent reads files with sensitive "
-                     "data, and the agent cannot change gatehouse or switch off its hooks.")
+                     "data (in auto, dontAsk and bypass-permissions modes, where Claude Code "
+                     "cannot ask, it blocks and says how to allow the file), and the agent "
+                     "cannot change gatehouse or switch off its hooks.")
     if any(m == "observe" for m in modes.values()):
         lines.append("Firewall rules in observe mode log what they would block; nothing they "
                      "match is stopped until you run `gatehouse mode enforce`.")
@@ -526,9 +540,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(message)
         print(f"gatehouse: {exc}", file=sys.stderr)
         return 2
-    print(_summary(home, env, [cp.client.name for cp in todo]
-                   + [u.client for u in chores if u.work
-                      and u.client not in {cp.client.name for cp in todo}]))
+    first = [cp.client.name for cp in todo]
+    print(_summary(home, env, first,
+                   [u.client for u in chores if u.work and u.client not in first]))
     return 1 if refused else 0
 
 

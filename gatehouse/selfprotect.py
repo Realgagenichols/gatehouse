@@ -239,6 +239,10 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
                                   "or stored sign-ins, which hold MCP server credentials.")
         return None
 
+    if tool.startswith("mcp__"):
+        return _mcp_verdict(tool, tool_input, cwd, home, env, roots, installed,
+                            user_settings_dir)
+
     if tool == "Bash":
         command = tool_input.get("command")
         if not isinstance(command, str):
@@ -278,6 +282,66 @@ def check(event: Mapping[str, object], home: Path, env: Mapping[str, str]) -> Ve
                                   "protects (its configuration, sign-ins or read-guard rule "
                                   "packs). Allow this command? Keep rule packs outside projects "
                                   "agents work in.")
+    return None
+
+
+# MCP tools (`mcp__<server>__<tool>`): an MCP filesystem or shell server is another way to
+# reach the same files, so its path and command arguments get the same checks as the
+# built-in tools (tollbooth backport review, 2026-11-30). Argument names vary by server.
+_MCP_PATH_KEY = re.compile(r"(?i)(?:^|_)(?:path|file|filename|dir|directory|folder|dest|"
+                           r"destination|source|src|target|from|to|location)s?$")
+_MCP_WRITES = re.compile(r"(?i)write|edit|create|move|rename|delete|remove|copy|mkdir|append|"
+                         r"patch|upload|update|replace|insert|save|put|truncate|chmod|set")
+_MCP_COMMAND_KEYS = ("command", "cmd", "script")
+
+
+def _mcp_paths(value: object, key: str = "", depth: int = 0) -> list[str]:
+    """Strings in an MCP tool's input that name a file: under a path-like key, or that look
+    like a path anywhere (absolute or `~`, one line). Nested inputs are followed a little."""
+    found: list[str] = []
+    if isinstance(value, str):
+        looks = value.startswith(("/", "~")) and "\n" not in value and len(value) <= 4096
+        if (_MCP_PATH_KEY.search(key) and value) or looks:
+            found.append(value)
+    elif isinstance(value, Mapping) and depth < 3:
+        for k, v in value.items():
+            found += _mcp_paths(v, str(k), depth + 1)
+    elif isinstance(value, list) and depth < 3:
+        for v in value[:256]:
+            found += _mcp_paths(v, key, depth + 1)
+    return found
+
+
+def _mcp_verdict(tool: str, tool_input: Mapping[str, object], cwd: Path | None, home: Path,
+                 env: Mapping[str, str], roots: tuple[Path, ...], installed: tuple[Path, ...],
+                 user_settings_dir: Path) -> Verdict | None:
+    for key in _MCP_COMMAND_KEYS:
+        command = tool_input.get(key)
+        if isinstance(command, str) and command:
+            shell = check({"tool_name": "Bash", "tool_input": {"command": command},
+                           **({"cwd": str(cwd)} if cwd else {})}, home, env)
+            if shell is not None:
+                return shell
+    writes = bool(_MCP_WRITES.search(tool.rsplit("__", 1)[-1]))
+    for raw in _mcp_paths(tool_input):
+        target = _resolve(raw, cwd, home)
+        literal = _absolute(raw, cwd, home)
+        if any(_is_within(target, root) for root in roots):
+            if writes:
+                return Verdict("deny", f"gatehouse: {tool} would change gatehouse's own "
+                                       "configuration or stored credentials; edit it yourself "
+                                       "if you mean to.")
+            return Verdict("ask", "gatehouse: the agent wants to read gatehouse's configuration "
+                                  "or stored sign-ins, which hold MCP server credentials.")
+        if writes and any(_is_within(target, p) or _is_within(literal, p) for p in installed):
+            return Verdict("deny", f"gatehouse: {tool} would change the installed gatehouse "
+                                   "program, which runs every check.")
+        if writes and (_is_user_settings(literal, target, user_settings_dir)
+                       or _is_claude_settings(target)):
+            return Verdict("deny", f"gatehouse: {tool} would change a Claude Code settings "
+                                   "file, which carries the hooks that run gatehouse. Make the "
+                                   "change yourself, or let the agent use its own Edit tool so "
+                                   "you are asked.")
     return None
 
 

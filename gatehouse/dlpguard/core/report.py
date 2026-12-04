@@ -13,7 +13,10 @@ from gatehouse.dlpguard.core.allow import match_allow
 from gatehouse.dlpguard.core.config import Policy, load_policy
 from gatehouse.dlpguard.core.models import ClassificationResult, Finding, Tier
 
-ASKS = "The read guard asks you before an agent reads this file."
+# In auto, dontAsk and bypass-permissions modes Claude Code cannot show a question, so the
+# read guard blocks there instead (docs/design/claude-code-hooks-facts.md).
+ASKS = ("The read guard asks you before an agent reads this file"
+        " (where Claude Code can't ask, it blocks).")
 MENTIONS_ONLY = "Mentions sensitive data but contains none — the read guard does not ask."
 NOTHING_FOUND = "No sensitive data found."
 DEFAULT_RESTRICTED = (
@@ -75,10 +78,9 @@ def print_report(
 
     if len(results) > 1:
         print()
-        print(
-            f"  {len(results)} files: the read guard asks before {asked},"
-            f" not before {len(results) - asked}.",
-        )
+        passed = len(results) - asked
+        print(f"  {len(results)} files: the read guard steps in for {asked};"
+              f" {passed} {'passes' if passed == 1 else 'pass'} without a question.")
     print()
 
 
